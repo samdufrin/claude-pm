@@ -44,8 +44,17 @@ A marketplace source takes `ref` but not `sha`, so to pin an exact commit, pin a
 | `/pm:task-close <id>` | Your acceptance. Merges the task into `release/next` after the full check, records its outcome and adds it to the open release. A hotfix isn't merged here; it gets its own release doc. |
 | `/pm:release-ship [hotfix-T-043] [major\|minor\|patch]` | Merges the open release (or a hotfix) into the default branch after the full check, tags it locally and gives you the push command. |
 | `/pm:release-deployed [version] [deploy-time]` | After you push and deploy: marks the release deployed and opens the next one. |
+| `/pm-board` | Opens the board pane (below). |
 
 A task goes create → harden → implement → close, each in its own session. The task file is the only thing passed between them. `<id>` is `T-042`, or just `42`.
+
+## The board
+
+A pane beside the chat shows what `/pm:status` would: the open release and the version it would ship as, active tasks and their next step, the backlog in priority order, releases, done tasks and loose ends. Click a task to see its file, its build progress and what's still unconfirmed. It opens on its own in a project with `.pm/`, and `/pm-board` opens it anywhere.
+
+Its buttons put the matching command in the prompt (Harden, Implement, Accept & close, Ship release, New task and so on), and you press Enter to run it. The pane itself only reads: it never writes, commits, pushes or fetches, so the skills stay the only writers. It rereads `.pm/` within a few seconds of a change, and git state every minute and after each turn; its ahead/behind count is as of your last fetch.
+
+The pane needs a Claude Code recent enough to load a plugin's hooks module (it was built on 2.1.349). On an older one the skills work as before.
 
 ## The `.pm/` layout
 
@@ -101,11 +110,14 @@ Every push to this repo reaches every user, so try a change locally first:
 claude --plugin-dir /path/to/claude-pm
 ```
 
-Run `/reload-plugins` in that session after editing a skill. Before pushing, check the manifests:
+Run `/reload-plugins` in that session after editing a skill. Before pushing, check the manifests and the board's hooks module, and run its tests:
 
 ```sh
 claude plugin validate .
+claude plugin test .
 ```
+
+The board is `hooks/register.tsx` (drawing and git), `hooks/pm.ts` (parsing `.pm/` files, kept free of side effects so it's testable) and `types/index.d.ts` (the state it keeps).
 
 The eval suite in `evals/` runs the skills against scripted repos and grades the results:
 

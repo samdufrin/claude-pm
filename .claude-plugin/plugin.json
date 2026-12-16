@@ -5,5 +5,6 @@
     "name": "Samuel Dufrin"
   },
   "repository": "https://github.com/samdufrin/claude-pm",
-  "license": "MIT"
+  "license": "MIT",
+  "types": "./types/index.d.ts"
 }
