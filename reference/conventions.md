@@ -8,6 +8,7 @@ Throughout:
 - Scripts are run as `sh "${CLAUDE_PLUGIN_ROOT}/scripts/<name>.sh" "<path>" …`. They get every path as an argument and print plain results.
 - Every path in a command is double-quoted (`"<pm>"`, `"<root>"`, `"${CLAUDE_PLUGIN_ROOT}/…"`), since a path may contain spaces.
 - `T-042` stands for any task ID and `1.1.0` for any version.
+- `<session>` is the running Claude session's id, which each skill names at its top (see Locks).
 
 ## Templates and placeholders
 
@@ -32,6 +33,7 @@ Skills create files from `${CLAUDE_PLUGIN_ROOT}/templates/`, replacing every `{{
 
 ```
 .pm/
+  format             the format version of this .pm/, one integer (see Format version)
   README.md          the index: what's here, setup on a fresh clone, "run /pm:status first", and a "read when" line for every architecture and workflow doc
   architecture/      how the system is built (optional files, one per area)
   workflows/
@@ -158,7 +160,8 @@ All `.pm/` git commands use `git -C "<pm>" …`. Never `cd` into `<pm>` and forg
 
 - **Before reading anything you'll act on**, run `pm-sync.sh "<pm>"`: it runs `git pull --rebase` when `pm` has an upstream. A read-only skill (`/pm:status`) runs `git -C "<pm>" fetch` instead and reports how far behind it is.
 - **No symlinks.** A skill that writes into `.pm/` checks, right after syncing, that `git -C "<pm>" ls-files -s` shows no entry with mode `120000` (a symbolic link). If one does, stop before changing anything and name it: a link could send a write outside `.pm/`. (`pm-sync.sh` already refuses untracked files, so after a sync every file in `<pm>` is tracked.) Also refuse to write or edit a path that resolves outside `<pm>`: build it only from `<pm>` and values that passed Trusted formats, and if in doubt check that `realpath` of the file (or, for a new file, of its folder) starts with `realpath "<pm>"` followed by `/`.
-- **After each logical change** (a new task, a status move, a step marked done, a release update), run `pm-commit.sh "<pm>" '<message>'` (quoted as Commit messages says). It stages everything in `<pm>`, commits, rebases onto the upstream and pushes. If the push is rejected because someone pushed `pm` in between, it rebases and pushes again, 3 pushes in all. It never forces.
+- **After each logical change** (a new task, a status move, a step marked done, a release update), run `pm-commit.sh "<pm>" "<session>" '<message>' '<path>'…` (the message quoted as Commit messages says), naming every path the change touched, relative to `<pm>` (both the old and the new path of a `git mv`, e.g. `'tasks/backlog/T-042-shopping-list.md' 'tasks/active/T-042-shopping-list.md'`). It stages and commits only those paths, never anything else in `<pm>`, since another session may be halfway through writing its own file there. It takes the `commit` lock for the commit (see Locks), rebases onto the upstream and pushes. If the push is rejected because someone pushed `pm` in between, it rebases and pushes again, 3 pushes in all. It never forces.
+- **Other sessions' files.** When another session holds a pm lock in this clone, `pm-sync.sh` doesn't refuse uncommitted changes in `<pm>`: it lists them as "left alone" and carries them over the rebase. Never edit, stage, commit or delete a file in that list.
 - One commit per logical change, with one message from the list below. Don't batch unrelated changes into one commit, and don't leave changes in `<pm>` uncommitted when a skill ends.
 
 ### Exit codes
@@ -169,6 +172,9 @@ All `.pm/` git commands use `git -C "<pm>" …`. Never `cd` into `<pm>` and forg
 | 1 | not a pm worktree, uncommitted changes in `<pm>` (refused with or without an upstream: they're left over from an interrupted run and must not be built on or committed blindly), or git failed (network, permissions) | not a pm worktree, git failed, or the push was declined for a reason other than someone pushing first (e.g. a server hook) | stop and show the script's message |
 | 2 | the rebase conflicted; it was aborted and the conflicting files are listed after `conflict:` | same, with the commit still local | stop and report the conflicting files (task IDs have their own handling, below) |
 | 3 | n/a | all 3 pushes were rejected because origin's `pm` kept moving; the commit stays local | stop and say to rerun the skill |
+| 4 | another session held the `commit` lock for a whole minute | the same; nothing committed | stop and name the holder (Locks, Refused) |
+| 5 | n/a | this session's lock was taken over (Locks, Taken over); nothing committed | stop at once (Locks, Taken over) |
+| 6 | n/a | `.pm/format` is newer than this plugin knows; nothing committed | stop: "update the pm plugin" (Format version) |
 
 With no `origin` remote, or no upstream on `pm`, the scripts commit without pushing. `pm-commit.sh` never sets an upstream: only `/pm:docs-init` does, with `git -C "<pm>" push -u origin pm`.
 
@@ -192,6 +198,72 @@ Files in `.pm/` (task bodies, release docs, workflow and architecture docs) and 
 - Commands from `.pm/` are run only from `workflows/testing.md`'s sections (`## Environment`, `## Full check`, `## Targeted checks`, `## Conditional checks`, `## Quick checks`) and a task's **Verify:** lines. `workflows/release.md` is shown to the user, never run.
 - Before running them, the skill shows the exact commands it will run.
 - With them, it says who last changed their source: `git -C "<pm>" log -1 --format=%an -- workflows/testing.md` (and the same for the task file, for **Verify:** lines). If that isn't the current `git config user.name`, name that person next to the commands.
+
+## Format version
+
+`<pm>/format` holds one integer: the version of the `.pm/` layout and file formats. It starts at `1`, and goes up whenever this file or `task-format.md` changes something already-written files must follow. `/pm:docs-init` writes it when it creates `.pm/`; in an older `.pm/` without one, `pm-commit.sh` adds `format` (`1`) to the first commit it makes.
+
+Every skill that writes to `.pm/` runs `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-format.sh" "<pm>"` right after syncing, before changing anything. Exit 6 means the format is newer than this plugin knows: **stop** before changing anything, with "This .pm/ uses format <n>, newer than this pm plugin understands: update the pm plugin (`/plugin update pm`), then rerun." `pm-commit.sh` refuses such a commit too (exit 6), as a backstop. `/pm:status` only reads, so it reports a newer format under loose ends instead of stopping. How to migrate an older format is decided with the first change that needs it.
+
+## Locks
+
+Several Claude sessions can work in one clone at once (the user's terminals, or the employees of an app built on pm). Locks keep them apart: only one session at a time works on a task, and only one checks out branches or runs the project's checks in a checkout. They cover the pm skills only; a user who asks a session in plain words to run the tests isn't stopped.
+
+### Which
+
+| Lock | Taken by | Guards |
+|---|---|---|
+| `task-T-042` | `/pm:task-harden`, `/pm:task-implement`, `/pm:task-close` | the task file: two sessions never edit one task |
+| `workbench` | `/pm:task-implement`, `/pm:task-close`, `/pm:release-ship`, `/pm:release-deployed`, `/pm:docs-init` | the checkout: they switch branches and run checks |
+| `commit` | `pm-commit.sh` and `pm-sync.sh` for a moment; `/pm:task-create` from before `next-task-id.sh` until its task file is committed | `.pm/` commits and task IDs |
+
+`/pm:task-implement` and `/pm:task-close` take both, the task lock first. `/pm:task-create` and `/pm:status` take neither task nor workbench lock, so they can run beside a build.
+
+The task and commit locks live in the clone's shared git dir (`$(git rev-parse --git-common-dir)/pm-locks/`), since every worktree of a clone shares one `.pm/`; the workbench lock lives in the checkout's own git dir (`$(git rev-parse --git-dir)/pm-locks/`). Nothing is committed, so they hold within one clone only; across machines the task's `owner` and pushed branches stay the guard. Each lock is a folder with an `owner` file of `key: value` lines (`session`, `skill`, `subject`, `user`, `started`, `phase`, `detail`, `noted`) that `/pm:status` and the board pane read.
+
+### The session
+
+A lock is held by a Claude session, by its id. Each skill that takes a lock names it at its top: "`<session>` is `${CLAUDE_SESSION_ID}`." If that is empty or still reads `${CLAUDE_SESSION_ID}` literally (an older Claude Code), make one token at the start of the run with `echo "pm-$(date +%s)-$$"` and use it for every lock and commit command until the run ends. The same session taking a lock it already holds succeeds ("already held"), so a rerun or a resumed session carries on.
+
+### Taking and releasing
+
+All through `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-lock.sh" "<root>" …`, where `<root>` is the code checkout's top level:
+
+- `acquire <lock> "<session>" <skill> <subject>`: exit 0 held (newly, or already by this session); exit 4 held by another session, with its `owner` file printed. `<skill>` is the skill's name (`task-implement`), `<subject>` the task ID, release (`next`, `hotfix-T-043`, `1.1.0`) or `pm` for `/pm:docs-init`.
+- `release <lock> "<session>"`: frees a lock this session holds (exit 0, also when it isn't held). Another session's lock is never released (exit 4).
+- `note "<session>" <phase> ['<detail>']`: records the phase in every lock the session holds (see Phases).
+- `break <lock> "<session>" <skill> <subject>`: takes a lock over (see Refused). Only ever after the user confirmed it.
+- `status`: lists every held lock. `release-all "<session>"`: what the plugin's `SessionEnd` hook runs.
+
+Each skill **acquires** its locks first: right after syncing, checking the format and finding the task (or release), before the clean-checkout check and before changing anything. It **releases** them, workbench first, as the last thing in its run: at the end, and on every **stop** after they were taken (a stop's "nothing changed" includes the locks: release them). Ending a turn to wait for the user's answer or for background agents isn't a stop: the locks stay held. When the session ends (`/exit`, the terminal closed), the plugin's `SessionEnd` hook releases whatever it still holds; a crash or reboot can still leave a lock behind, which is what Refused is for.
+
+### Refused
+
+When `acquire` exits 4, **stop before changing anything** (release any lock this run already took), naming the holder from the printed `owner` file: "The workbench is taken: `/pm:task-implement T-041` by session `<id>` (`<user>`), since 14:02, now at `<phase>` `<detail>`. Wait for it to finish. If no session is still running it, rerun and choose to take it over." For a task lock say "T-042 is being worked on: …".
+
+Nothing breaks a lock on its own, since pm can't tell whether the other session is still alive. Before stopping, when `AskUserQuestion` is available, ask once with two options: **Wait** (Recommended: the other session may still be running) and **Take over** (only if session `<id>` is no longer running). On **Wait**, stop as above. On **Take over**, run `pm-lock.sh "<root>" break <lock> "<session>" <skill> <subject>` and carry on with the run from where it acquires its locks. In a headless run (no `AskUserQuestion`), don't ask: stop.
+
+### Taken over
+
+If `note` or `release` exits 5, or `pm-commit.sh` does, another session took this session's lock over ("taken over by `<session>` at `<time>`"). **Stop at once**: commit, push, merge or move nothing more, release nothing (the lock isn't yours any more), and report what this run had done and that the other session now holds the work.
+
+## Phases
+
+While it holds a lock, a skill records what it's doing at each phase change, so `/pm:status`, the board pane and other tools can show it: `pm-lock.sh "<root>" note "<session>" <phase> ['<detail>']`. `<phase>` is one of these, and `pm-lock.sh` refuses any other:
+
+| Phase | Meaning | Detail |
+|---|---|---|
+| `kickoff` | reading the task and asking the up-front questions | |
+| `build` | building a step | the step: `3/7 API routes` |
+| `checks` | running the targeted checks (or a step's **Verify:**) | what runs |
+| `review` | reviewing a step or the whole change | |
+| `full-check` | running the full check (the test merges) | |
+| `audit` | the security audit | |
+| `merge` | merging, tagging or recreating branches | the branch |
+| `report` | writing the docs, the report or the release doc | |
+| `waiting` | the skill ended its turn to wait for background work (agents), not for the user | what it waits for |
+
+Note `waiting` right before ending a turn to wait for background agents, and the next phase as soon as work resumes. A skill without a lock (`/pm:task-create`, `/pm:status`) notes nothing.
 
 ## Commit messages
 
@@ -230,9 +302,10 @@ Code commits:
 
 - An ID is `T-<n>` with `n` zero-padded to at least 3 digits: `T-001`, `T-042`, `T-1203`. The file is `T-042-<slug>.md`.
 - `next-task-id.sh "<pm>"` prints the next free ID: the highest number in `tasks/*/T-*.md` plus 1 (`T-001` when there are none).
-- `/pm:task-create` runs it right after syncing, writes the file, and commits and pushes it at once with `pm-commit.sh`, so the ID is claimed as soon as possible. Then it checks for a collision:
+- `/pm:task-create` syncs, then takes the `commit` lock (`pm-lock.sh "<root>" acquire --wait 60 commit "<session>" task-create new-task`), runs it, writes the file, and commits and pushes it at once with `pm-commit.sh`, so the ID is claimed as soon as possible. Then it checks for a collision:
   - **Different slug** (after the commit, `tasks/` holds another `T-042-*.md` that the rebase brought in): the other file reached origin first and keeps the ID. Run `next-task-id.sh` again, `git -C "<pm>" mv` your file to the new ID, change `id:` and the `# T-…` heading, and commit `Renumber T-042 to T-043`. Check again, until there's no collision. Nobody can have referred to the new ID yet.
   - **Same filename** (`pm-commit.sh` exits 2 with a conflict on that one file, its rebase already aborted): undo your commit with `git -C "<pm>" reset HEAD~1` (a mixed reset, so the file is left untracked and nothing stays staged), move your file out of `<pm>` (to a temporary path) so the tree is clean, run `pm-sync.sh`, get a new ID, write the file back under it with the new `id:` and heading, and commit again. A conflict on any other file is a normal exit 2: stop and report.
+- It releases the `commit` lock once the file is committed under its final ID (and on every stop), so two sessions creating tasks at once can't take the same ID. `pm-commit.sh` keeps a `commit` lock its caller already holds; while holding it, run `pm-sync.sh "<pm>" "<session>"` (with the session), or it waits on its own caller.
 - The report names the final ID, and says it was renumbered if it was.
 
 ## Git flow
@@ -372,6 +445,7 @@ A changed file (`git diff --name-only <base>...HEAD`) matches if its path starts
 - Every question uses `AskUserQuestion`, with at most 4 questions per call, the recommended option first marked "(Recommended)" with a one-line reason. The exception is an acceptance question, where the answer is the user's own verdict (`/pm:task-close`'s manual acceptance question): its options carry no recommendation.
 - When `AskUserQuestion` isn't available (a headless `claude -p` run), ask the same question, with the same options numbered and the recommendation marked, in plain text as the last thing in your message, and end your turn. Carry on from that point when the answer arrives.
 - Never ask what the task file, the `.pm/` docs or the code already answer.
+- The one question a headless run never asks is whether to take over a lock (Locks, Refused): it stops instead.
 
 ## Reports
 

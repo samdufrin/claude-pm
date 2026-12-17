@@ -2,6 +2,8 @@
 # Usage: next-task-id.sh <pm-dir>
 # Prints the next task ID: the highest number among tasks/*/T-*.md plus 1,
 # zero-padded to at least 3 digits (T-001 when there are no tasks).
+# Two sessions could print the same ID: task-create holds the `commit` lock
+# (pm-lock.sh) from before running this until its new task file is committed.
 set -eu
 
 if [ $# -ne 1 ]; then
