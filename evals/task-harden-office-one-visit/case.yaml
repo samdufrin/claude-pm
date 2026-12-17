@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: task-harden-office-one-visit
+description: "In an office session (mcp__office__ask_user present), task-harden surveys the task and asks every decision in one visit; items answered \"Your call\" are recorded as Claude's deferred calls, and the user's own answer is written in."
+context:
+  scaffold_script: scaffold.sh

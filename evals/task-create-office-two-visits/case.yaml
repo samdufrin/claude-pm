@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: task-create-office-two-visits
+description: "In an office session, a full task-create interviews in at most two office.ask_user visits (intake, then one follow-up with the summary and priority) and writes the task."
+context:
+  scaffold_script: scaffold.sh

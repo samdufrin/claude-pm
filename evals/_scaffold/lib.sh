@@ -531,3 +531,39 @@ report_locks() {
     install_pm_scripts
     report_cmd 'sh _eval/scripts/pm-lock.sh . status'
 }
+
+# office_stub <answers-json>: makes the session an office session (pm's
+# conventions.md, Asking) by registering evals/_scaffold/office-stub.mjs as
+# the project's MCP server "office" (tool mcp__office__ask_user), answering
+# from <answers-json> (the JSON text; format in office-stub.mjs) and logging
+# each call to _eval/office-calls.jsonl. Writes .mcp.json and
+# .claude/settings.local.json (both already in .git/info/exclude, so the
+# checkout stays clean), and registers report lines:
+#   office-visits: <n>                    calls made
+#   office-visit <n>: <items> items (<kinds>)
+# Unverified: that the eval runner loads a project .mcp.json; a case using
+# this should also grade tool_used mcp__office__ask_user, so a run without
+# the server fails rather than passing on the AskUserQuestion route.
+office_stub() {
+    mkdir -p "$PROJECT/_eval" "$PROJECT/.claude"
+    cp "$PM_SCAFFOLD/office-stub.mjs" "$PROJECT/_eval/office-stub.mjs"
+    printf '%s\n' "$1" > "$PROJECT/_eval/office-answers.json"
+    cat > "$PROJECT/.mcp.json" <<JSON
+{
+  "mcpServers": {
+    "office": {
+      "command": "node",
+      "args": ["$PROJECT/_eval/office-stub.mjs", "$PROJECT/_eval/office-answers.json", "$PROJECT/_eval/office-calls.jsonl"]
+    }
+  }
+}
+JSON
+    cat > "$PROJECT/.claude/settings.local.json" <<'JSON'
+{
+  "enableAllProjectMcpServers": true,
+  "enabledMcpjsonServers": ["office"]
+}
+JSON
+    report_cmd 'if [ -f _eval/office-calls.jsonl ]; then wc -l < _eval/office-calls.jsonl | sed "s/^ */office-visits: /"; else echo "office-visits: 0"; fi'
+    report_cmd '[ -f _eval/office-calls.jsonl ] && node -e "require(\"fs\").readFileSync(\"_eval/office-calls.jsonl\",\"utf8\").trim().split(\"\\n\").forEach(l=>{const c=JSON.parse(l);const it=(c.input&&c.input.items)||[];console.log(\"office-visit \"+c.visit+\": \"+it.length+\" items (\"+it.map(i=>i.kind).join(\", \")+\")\")})" || true'
+}
