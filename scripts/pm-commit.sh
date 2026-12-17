@@ -13,7 +13,8 @@
 # push (someone pushed pm in between) is retried with another rebase, 3
 # pushes in all. Never forces. With no upstream it only commits.
 # Exit 0: committed (or nothing to commit) and pushed, or no upstream.
-# Exit 1: not a pm worktree, no path named, or git failed for another reason.
+# Exit 1: not a pm worktree, no path named, a path that is absolute or has a
+#         '.' or '..' part, or git failed for another reason.
 # Exit 2: a rebase conflicted; it was aborted, the commit stays local, and the
 #         conflicting files are listed after a "conflict:" line.
 # Exit 3: all 3 pushes were rejected because origin's pm kept moving; the
@@ -39,6 +40,15 @@ if [ $# -eq 0 ]; then
     echo "name the paths to commit (relative to $dir)" >&2
     exit 1
 fi
+for p in "$@"; do
+    case /$p/ in
+        //* | */../* | */./*)
+            echo "not a path inside the pm worktree: '$p' (relative, no '.' or '..' parts)" >&2
+            exit 1 ;;
+    esac
+done
+# Paths are literal file names, never pathspec patterns or magic (:/, *).
+export GIT_LITERAL_PATHSPECS=1
 
 branch=$(git -C "$dir" symbolic-ref --quiet --short HEAD 2>/dev/null) || branch=
 if [ "$branch" != pm ]; then

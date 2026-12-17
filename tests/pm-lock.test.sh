@@ -50,17 +50,40 @@ contains 'refusal prints the owner' 'session: s1'
 expect 1 'unknown lock name' L acquire task-42 s1 x y
 expect 1 'bad session id' L acquire commit 's 1' x y
 
-# ---- atomic acquire: of 8 racing sessions exactly one wins
-i=1
-while [ $i -le 8 ]; do
-    ( sh "$LOCK" "$repo" acquire task-T-100 "r$i" task-harden T-100 >/dev/null 2>&1; echo $? > "$tmp/race.$i" ) &
-    i=$((i + 1))
+# ---- atomic acquire: in each of 50 rounds of 8 racing sessions exactly one
+# wins (the claim must not depend on mkdir being atomic: uutils mkdir isn't)
+round=1 doubles=0
+while [ $round -le 50 ]; do
+    rm -f "$tmp"/race.*
+    i=1
+    while [ $i -le 8 ]; do
+        ( sh "$LOCK" "$repo" acquire task-T-100 "r$i" task-harden T-100 >/dev/null 2>&1; echo $? > "$tmp/race.$i" ) &
+        i=$((i + 1))
+    done
+    wait
+    wins=$(cat "$tmp"/race.* | grep -c '^0$')
+    [ "$wins" -eq 1 ] || { doubles=$((doubles + 1)); echo "    round $round: $wins winners"; }
+    winner=$(sed -n 's/^session: //p' "$locks/task-T-100/owner")
+    sh "$LOCK" "$repo" release task-T-100 "$winner" >/dev/null 2>&1 || doubles=$((doubles + 1))
+    round=$((round + 1))
 done
+[ "$doubles" -eq 0 ] && ok || bad "racing acquire: $doubles of 50 rounds without exactly one winner"
+[ ! -e "$locks/task-T-100" ] && ok || bad 'released lock folder is gone'
+
+# ---- releases racing acquires never lose a claim: two sessions loop
+# acquire/release; whoever holds the lock must find its own owner file
+( n=0; while [ $n -lt 30 ]; do
+      if sh "$LOCK" "$repo" acquire task-T-101 ra x T-101 >/dev/null 2>&1; then
+          grep -qx 'session: ra' "$locks/task-T-101/owner" || echo lost >> "$tmp/lost"
+          sh "$LOCK" "$repo" release task-T-101 ra >/dev/null 2>&1 || echo relfail >> "$tmp/lost"
+      fi; n=$((n + 1)); done ) &
+( n=0; while [ $n -lt 30 ]; do
+      if sh "$LOCK" "$repo" acquire task-T-101 rb x T-101 >/dev/null 2>&1; then
+          grep -qx 'session: rb' "$locks/task-T-101/owner" || echo lost >> "$tmp/lost"
+          sh "$LOCK" "$repo" release task-T-101 rb >/dev/null 2>&1 || echo relfail >> "$tmp/lost"
+      fi; n=$((n + 1)); done ) &
 wait
-wins=$(cat "$tmp"/race.* | grep -c '^0$')
-[ "$wins" -eq 1 ] && ok || bad "racing acquire: $wins winners"
-winner=$(sed -n 's/^session: //p' "$locks/task-T-100/owner")
-expect 0 'winner releases' L release task-T-100 "$winner"
+[ ! -f "$tmp/lost" ] && ok || bad "acquire/release race: $(sort "$tmp/lost" | uniq -c | tr '\n' ' ')"
 
 # ---- --wait
 L acquire commit c1 task-create new-task >/dev/null
@@ -74,6 +97,40 @@ touch -t 202001010000 "$locks/commit/owner"
 expect 0 'a stale commit lock is taken over' L acquire commit c4 pm-commit x
 contains 'says it was stale' 'stale lock from dead'
 grep -qx 'session: dead' "$locks/commit/broken-from" && ok || bad 'stale commit lock keeps broken-from'
+# Several waiters on one stale commit lock: exactly one takes it over.
+L acquire commit dead2 task-create new-task >/dev/null
+touch -t 202001010000 "$locks/commit/owner"
+i=1
+rm -f "$tmp"/race.*
+while [ $i -le 8 ]; do
+    ( sh "$LOCK" "$repo" acquire commit "w$i" pm-commit x >/dev/null 2>&1; echo $? > "$tmp/race.$i" ) &
+    i=$((i + 1))
+done
+wait
+wins=$(cat "$tmp"/race.* | grep -c '^0$')
+[ "$wins" -eq 1 ] && ok || bad "racing stale takeover: $wins winners"
+winner=$(sed -n 's/^session: //p' "$locks/commit/owner")
+L release commit "$winner" >/dev/null
+# A broken commit lock (owner file with no session, over a minute old) is
+# taken over; a broken task lock is reported for `break`.
+mkdir -p "$locks/commit"; : > "$locks/commit/owner"
+expect 4 'a fresh half-written commit lock is not taken over' L acquire commit c5 pm-commit x
+contains 'says it is being taken' 'being taken'
+touch -t 202001010000 "$locks/commit/owner"
+expect 0 'a broken commit lock is taken over' L acquire commit c5 pm-commit x
+contains 'says it was broken' 'a broken claim'
+L release commit c5 >/dev/null
+mkdir -p "$locks/task-T-501"; : > "$locks/task-T-501/owner"; touch -t 202001010000 "$locks/task-T-501/owner"
+expect 4 'a broken task lock is not taken over on its own' L acquire task-T-501 c5 task-harden T-501
+contains 'reports it broken' 'broken lock: task-T-501'
+expect 0 'status shows it broken' L status
+contains 'status says broken' '(broken: no session recorded)'
+expect 0 'break takes over a broken task lock' L break task-T-501 c5 task-harden T-501
+grep -qx 'session: c5' "$locks/task-T-501/owner" && ok || bad 'broken task lock now held'
+L release-all c5 >/dev/null
+mkdir -p "$locks/task-T-502"
+expect 0 'a lock folder with no owner file is free' L acquire task-T-502 c6 task-harden T-502
+L release-all c6 >/dev/null
 L acquire task-T-500 dead task-harden T-500 >/dev/null
 touch -t 202001010000 "$locks/task-T-500/owner"
 expect 4 'a stale task lock is never taken over on its own' L acquire task-T-500 c4 task-harden T-500
@@ -203,6 +260,39 @@ git -C "$p" show --name-only --format= HEAD | grep -qx format && ok || bad '.pm/
 echo 99 > "$p/format" && git -C "$p" commit -q -am 'newer'
 echo e > "$p/tasks/backlog/T-006-e.md"
 expect 6 'commit refused on a newer format' sh "$COMMIT" "$p" k1 'Add T-006 E' tasks/backlog/T-006-e.md
+expect 1 'an absolute path is refused' sh "$COMMIT" "$p" k1 'X' "$p/tasks/backlog/T-006-e.md"
+expect 1 "a '..' path is refused" sh "$COMMIT" "$p" k1 'X' tasks/../../escape
+echo 1 > "$p/format" && git -C "$p" commit -q -am 'back to 1'
+echo star > "$p/tasks/backlog/T-007-*.md"
+echo other > "$p/tasks/backlog/T-007-other.md"
+expect 0 'a path is literal, not a glob' sh "$COMMIT" "$p" k1 'Add T-007' 'tasks/backlog/T-007-*.md'
+[ "$(git -C "$p" show --name-only --format= HEAD)" = 'tasks/backlog/T-007-*.md' ] && ok || bad 'glob-named path committed alone'
+rm -f "$p/tasks/backlog/T-007-other.md"
+
+# ---- pm-sync.sh never stashes another session's files where upstream changed them
+git init -q --bare -b pm "$tmp/origin.git"
+git -C "$p" remote add origin "$tmp/origin.git"
+git -C "$p" push -q -u origin pm 2>/dev/null
+git clone -q -b pm "$tmp/origin.git" "$tmp/other" 2>/dev/null
+git -C "$tmp/other" config user.name 'Other'; git -C "$tmp/other" config user.email o@example.com
+echo upstream > "$tmp/other/tasks/backlog/T-003-other-session.md"
+echo more > "$tmp/other/tasks/backlog/T-008-up.md"
+git -C "$tmp/other" add -A && git -C "$tmp/other" commit -q -m 'upstream work' && git -C "$tmp/other" push -q 2>/dev/null
+sh "$LOCK" "$proj" acquire task-T-003 other task-harden T-003 >/dev/null
+expect 1 "sync refuses when upstream changed another session's uncommitted file" sh "$here/scripts/pm-sync.sh" "$p" k1
+contains 'names the clash' 'tasks/backlog/T-003-other-session.md'
+[ "$(cat "$p/tasks/backlog/T-003-other-session.md")" = half ] && ok || bad "the other session's file is untouched"
+[ -z "$(git -C "$p" stash list)" ] && ok || bad 'nothing stashed'
+mv "$p/tasks/backlog/T-003-other-session.md" "$tmp/held.md"
+echo wip > "$p/tasks/backlog/T-009-wip.md"
+echo local > "$p/tasks/backlog/T-010-local.md"
+git -C "$p" add tasks/backlog/T-010-local.md && git -C "$p" commit -q -m 'local work'
+expect 0 'sync rebases around files upstream did not touch' sh "$here/scripts/pm-sync.sh" "$p" k1
+[ "$(cat "$p/tasks/backlog/T-009-wip.md")" = wip ] && ok || bad 'untouched wip file kept'
+[ -f "$p/tasks/backlog/T-008-up.md" ] && ok || bad 'upstream change pulled'
+git -C "$p" log --format=%s -2 | grep -qx 'local work' && ok || bad 'local commit replayed'
+[ -z "$(git -C "$p" stash list)" ] && ok || bad 'no stash left behind'
+sh "$LOCK" "$proj" release-all other >/dev/null
 
 echo "pm-lock tests: $passes passed, $fails failed"
 [ "$fails" -eq 0 ]

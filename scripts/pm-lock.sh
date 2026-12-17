@@ -13,17 +13,24 @@
 # <lock> is `task-T-042`, `commit` or `workbench`. Task and commit locks live
 # in the clone's shared git dir ($(git rev-parse --git-common-dir)/pm-locks),
 # the workbench lock in the checkout's own git dir
-# ($(git rev-parse --git-dir)/pm-locks). A lock is a directory, taken with
-# mkdir (atomic, and on macOS too, unlike flock), holding an `owner` file of
-# `key: value` lines: session, skill, subject, user, started, phase, detail,
-# noted. Nothing here is committed.
+# ($(git rev-parse --git-dir)/pm-locks). A lock is a directory holding an
+# `owner` file of `key: value` lines: session, skill, subject, user, started,
+# phase, detail, noted. The lock is taken by creating `owner` with the shell's
+# noclobber (`set -C`), which opens it O_CREAT|O_EXCL: atomic on Linux and
+# macOS, and done by the shell itself, not by a mkdir or ln whose
+# implementation may not be (uutils mkdir lets two racers both succeed).
+# A folder with no `owner` is free; an `owner` with no session is broken (its
+# writer died mid-claim). A lock is freed by renaming its folder aside first,
+# so a racing claim never lands in a folder being deleted. Nothing here is
+# committed.
 #
 # acquire      takes the lock for <session>. Taking a lock the same session
 #              already holds succeeds ("already held"), so a rerun or a
 #              resumed session carries on. --wait retries for up to that many
 #              seconds while another session holds it (for the short-lived
-#              commit lock). A commit lock older than 10 minutes is taken
-#              over as stale (commits take seconds).
+#              commit lock). A commit lock older than 10 minutes, or a
+#              broken one, is taken over as stale (commits take seconds); a
+#              broken task or workbench lock is reported (exit 4) for `break`.
 # release      frees the lock if <session> holds it; a lock that isn't held
 #              is fine (exit 0, "not held").
 # release-all  frees every lock <session> holds, in every worktree of the
@@ -108,7 +115,7 @@ all_dirs() {
 all_locks() {
     all_dirs | while IFS= read -r d; do
         for l in "$d"/*; do
-            [ -d "$l" ] || continue
+            [ -f "$l/owner" ] || continue
             case ${l##*/} in commit | workbench | task-T-*) echo "$l" ;; esac
         done
     done
@@ -118,20 +125,50 @@ field() { # field <owner-file> <key>
     sed -n "s/^$2: //p" "$1" 2>/dev/null | head -n 1
 }
 
-# write_owner <lock-dir> <session> <skill> <subject> [phase detail noted started]
+# owner_lines <session> <skill> <subject> [phase detail noted started]
+owner_lines() {
+    echo "session: $1"
+    echo "skill: $2"
+    echo "subject: $3"
+    echo "user: $(git -C "$root" config user.name 2>/dev/null || true)"
+    echo "started: ${7:-$(now)}"
+    echo "phase: ${4:-}"
+    echo "detail: ${5:-}"
+    echo "noted: ${6:-}"
+}
+
+# write_owner <lock-dir> <session> ...: replaces the owner file of a lock
+# already held (rename is atomic, so readers never see half of it).
 write_owner() {
-    tmp=$1/owner.tmp.$$
-    {
-        echo "session: $2"
-        echo "skill: $3"
-        echo "subject: $4"
-        echo "user: $(git -C "$root" config user.name 2>/dev/null || true)"
-        echo "started: ${8:-$(now)}"
-        echo "phase: ${5:-}"
-        echo "detail: ${6:-}"
-        echo "noted: ${7:-}"
-    } > "$tmp"
-    mv -f "$tmp" "$1/owner"
+    d_=$1
+    shift
+    tmp=$d_/owner.tmp.$$
+    owner_lines "$@" > "$tmp"
+    mv -f "$tmp" "$d_/owner"
+}
+
+# claim <lock-dir> <session> <skill> <subject>: creates the owner file only if
+# there is none (O_EXCL via noclobber). 0 claimed, 1 not.
+claim() {
+    d_=$1
+    shift
+    ( set -C; owner_lines "$@" > "$d_/owner" ) 2>/dev/null
+}
+
+# remove_lock <lock-dir>: renames the folder aside (hidden, so all_locks never
+# lists it), then deletes it.
+remove_lock() {
+    aside=${1%/*}/.gone-${1##*/}-$$
+    rm -rf "$aside"
+    mv "$1" "$aside" 2>/dev/null || return 0
+    rm -rf "$aside"
+}
+
+# A lock whose owner file has named no session for over a minute: its
+# claimer died mid-write. (A younger one is still being written.)
+broken() {
+    [ -f "$1/owner" ] && [ -z "$(field "$1/owner" session)" ] &&
+        [ -n "$(find "$1/owner" -mmin +1 2>/dev/null)" ]
 }
 
 # A takeover notice for <session>, if another session broke one of its locks.
@@ -153,36 +190,55 @@ refuse_taken() {
 
 try_acquire() { # try_acquire <name> <session> <skill> <subject>; 0 taken, 4 held
     d=$(lock_dir "$1")
-    mkdir -p "${d%/*}"
-    if mkdir "$d" 2>/dev/null; then
-        write_owner "$d" "$2" "$3" "$4"
-        rm -f "$shared_dir/.taken/$2--$1"
-        echo "acquired $1"
-        return 0
-    fi
+    # A claim can miss when a release renames the folder away mid-claim; the
+    # lock is then free, so try again.
+    for _ in 1 2 3 4 5; do
+        mkdir -p "$d" 2>/dev/null || true
+        if claim "$d" "$2" "$3" "$4"; then
+            rm -f "$shared_dir/.taken/$2--$1"
+            echo "acquired $1"
+            return 0
+        fi
+        [ -f "$d/owner" ] && break
+    done
     holder=$(field "$d/owner" session)
     if [ "$holder" = "$2" ]; then
         echo "already held $1"
         return 0
     fi
-    # The commit lock is held for seconds; one older than 10 minutes was left
-    # by a crash, so take it over rather than block every later commit.
-    if [ "$1" = commit ] && [ -f "$d/owner" ] && [ -n "$(find "$d/owner" -mmin +10 2>/dev/null)" ]; then
-        cp "$d/owner" "$d/broken-from"
-        write_owner "$d" "$2" "$3" "$4"
-        echo "acquired $1 (took over a stale lock from ${holder:-unknown})"
-        return 0
+    # The commit lock is held for seconds; one older than 10 minutes, or a
+    # broken one, was left by a crash: take it over rather than block every
+    # later commit. Several waiters may see it stale at once; only the one
+    # that creates the takeover token for this owner's contents wins. The
+    # contents are read before the age is checked, so a waiter that read them
+    # before another's takeover finds the new owner young, or the same token.
+    if [ "$1" = commit ] && snap=$(cat "$d/owner" 2>/dev/null); then
+        if { [ -n "$holder" ] && [ -n "$(find "$d/owner" -mmin +10 2>/dev/null)" ]; } || broken "$d"; then
+            token=$d/takeover-$(printf '%s' "$snap" | cksum | tr -c '0-9\n' '-')
+            if ( set -C; : > "$token" ) 2>/dev/null; then
+                printf '%s\n' "$snap" > "$d/broken-from"
+                write_owner "$d" "$2" "$3" "$4"
+                holder=$(printf '%s\n' "$snap" | sed -n 's/^session: //p' | head -n 1)
+                echo "acquired $1 (took over a stale lock from ${holder:-a broken claim})"
+                return 0
+            fi
+        fi
     fi
     return 4
 }
 
 print_holder() {
     d=$(lock_dir "$1")
+    if broken "$d"; then
+        echo "broken lock: $1 (its owner file names no session: a claim died half-written)"
+        echo "take it over with: pm-lock.sh <root> break $1 <session> <skill> <subject>"
+        return 0
+    fi
     echo "held by another session: $1"
-    if [ -f "$d/owner" ]; then
+    if [ -n "$(field "$d/owner" session)" ]; then
         cat "$d/owner"
     else
-        echo "(being taken right now; no owner file yet)"
+        echo "(being taken right now; no owner written yet)"
     fi
 }
 
@@ -217,7 +273,7 @@ case $cmd in
         check_name "$1"
         check_session "$2"
         d=$(lock_dir "$1")
-        if [ ! -d "$d" ]; then
+        if [ ! -f "$d/owner" ]; then
             refuse_taken "$2"
             echo "not held $1"
             exit 0
@@ -228,7 +284,7 @@ case $cmd in
             print_holder "$1"
             exit 4
         fi
-        rm -rf "$d"
+        remove_lock "$d"
         echo "released $1"
         ;;
 
@@ -237,7 +293,7 @@ case $cmd in
         check_session "$1"
         all_locks | while IFS= read -r d; do
             if [ "$(field "$d/owner" session)" = "$1" ]; then
-                rm -rf "$d"
+                remove_lock "$d"
                 echo "released ${d##*/}"
             fi
         done
@@ -270,8 +326,7 @@ case $cmd in
         check_name "$1"
         check_session "$2"
         d=$(lock_dir "$1")
-        if [ ! -d "$d" ]; then
-            try_acquire "$1" "$2" "$3" "$4"
+        if [ ! -f "$d/owner" ] && try_acquire "$1" "$2" "$3" "$4"; then
             exit 0
         fi
         old=$(field "$d/owner" session)
@@ -302,7 +357,7 @@ case $cmd in
         for d in $(all_locks); do
             found=1
             echo "lock: ${d##*/}"
-            cat "$d/owner" 2>/dev/null || echo "(no owner file yet)"
+            if broken "$d"; then echo "(broken: no session recorded)"; else cat "$d/owner" 2>/dev/null; fi
             if [ -f "$d/broken-from" ]; then
                 echo "broken-from: $(field "$d/broken-from" session)"
             fi
