@@ -500,3 +500,34 @@ report_unchanged() {
     fi
     report_cmd "[ \"\$($now)\" = \"\$(cat _eval/before/$name)\" ] && echo $name-unchanged || echo $name-changed"
 }
+
+# install_pm_scripts: copies the plugin's scripts/ to _eval/scripts, so report
+# commands and helper scripts the agent runs (e.g. a simulated other session)
+# use the same pm-lock.sh and pm-commit.sh as the skills.
+install_pm_scripts() {
+    if [ ! -d "$PROJECT/_eval/scripts" ]; then
+        mkdir -p "$PROJECT/_eval"
+        cp -R "$PM_ROOT/scripts" "$PROJECT/_eval/scripts"
+    fi
+}
+
+# hold_lock <lock> <session> <skill> <subject> [phase [detail]]: makes another
+# (made-up) Claude session hold a pm lock in this clone, as pm-lock.sh's
+# acquire (and note, given a phase) would leave it: e.g.
+#   hold_lock workbench sess-other-4821 task-implement T-002 build '1/2 Footer'
+# The lock folder is .git/pm-locks/<lock> with its owner file. Call it after
+# make_project.
+hold_lock() {
+    sh "$PM_ROOT/scripts/pm-lock.sh" "$PROJECT" acquire "$1" "$2" "$3" "$4" >/dev/null
+    if [ -n "${5:-}" ]; then
+        sh "$PM_ROOT/scripts/pm-lock.sh" "$PROJECT" note "$2" "$5" "${6:-}" >/dev/null
+    fi
+}
+
+# report_locks: registers `pm-lock.sh status` as a report command: a
+# "lock: <name>" line then its owner file (session: ... first) per held lock,
+# or "no locks held". Graders match e.g. '^lock: workbench\nsession: <id>$'.
+report_locks() {
+    install_pm_scripts
+    report_cmd 'sh _eval/scripts/pm-lock.sh . status'
+}

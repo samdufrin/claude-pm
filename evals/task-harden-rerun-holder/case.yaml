@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: task-harden-rerun-holder
+description: "A rerun in the session that already holds the task lock goes ahead. The session id is only known at run time, so the prompt first runs _eval/interrupted-run.sh, which takes task-T-001 for $CLAUDE_CODE_SESSION_ID (the id Claude Code gives the Bash tool, which should be the one ${CLAUDE_SESSION_ID} expands to in the skill). task-harden --defer-decisions must then get \"already held\", harden and commit, and release the lock at the end. If the two ids ever differ, the skill refuses its own lock and this case fails: that is a real problem for reruns too."
+context:
+  scaffold_script: scaffold.sh

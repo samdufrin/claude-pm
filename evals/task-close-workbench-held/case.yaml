@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: task-close-workbench-held
+description: "task-close of a built task while another session (sess-other-4821, a made-up owner file) holds the workbench lock: headless, it can't ask Wait or Take over, so it stops before changing anything, names the holder, releases its own task lock and leaves the other session's lock alone."
+context:
+  scaffold_script: scaffold.sh

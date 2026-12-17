@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: task-harden-task-held
+description: "task-harden --defer-decisions on a proposal while another session (sess-other-4821, a made-up owner file) holds its task lock task-T-001: headless, it stops before changing anything, names the holder, and the task file, pm and the other session's lock stay as they were."
+context:
+  scaffold_script: scaffold.sh

@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: task-create-scoped-commit
+description: "task-create --quick while another session (sess-other-4821) holds task-T-001 and has an uncommitted edit to that task's file in .pm/tasks/backlog/: pm-sync.sh leaves the edit alone, the new task T-002 is committed and pushed on its own, and the other session's edit stays uncommitted and untouched."
+context:
+  scaffold_script: scaffold.sh

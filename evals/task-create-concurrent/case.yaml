@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: task-create-concurrent
+description: "Two task-creates at once in one clone get different IDs. An eval runs one agent, so the other create is simulated: the scaffold leaves session sess-other-4821 midway through its own task-create (holding the commit lock, its T-001 file written but not committed), and the prompt starts _eval/other-session.sh in the background, which waits until the agent's run tries for the commit lock (a `pm-lock.sh ... acquire --wait ... commit` process shows in ps; 45 seconds at most, under the 60 seconds the agent's run waits for the lock, so a sandbox that hides other processes only makes the case less strict), then commits and pushes T-001 with pm-commit.sh and releases the lock. The agent's create must wait for the lock and take T-002 without renumbering, commit only its own file, and leave no lock behind."
+context:
+  scaffold_script: scaffold.sh

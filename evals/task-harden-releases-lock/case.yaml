@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: task-harden-releases-lock
+description: "task-harden --defer-decisions on a free proposal takes the task lock, hardens and commits, and releases the lock when it finishes: no pm lock is left behind."
+context:
+  scaffold_script: scaffold.sh

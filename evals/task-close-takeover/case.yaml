@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: task-close-takeover
+description: "task-close of a built task while a crashed session (sess-dead-3907, a made-up owner file) still holds the workbench lock. The prompt gives the user's takeover answer up front, since a headless run can't ask: the skill breaks the lock (pm-lock.sh break leaves a takeover notice for the old session), closes the task as usual and releases every lock at the end."
+context:
+  scaffold_script: scaffold.sh

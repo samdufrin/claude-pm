@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: task-implement-phases
+description: "task-implement notes its phases in its locks while it works (pm-lock.sh note <session> build, then checks) with valid phase names only, and releases every lock at the end. The locks are gone by the report, so the notes are graded on the transcript: the note commands the agent ran, with a real session id rather than the docs' <session> placeholder."
+context:
+  scaffold_script: scaffold.sh
