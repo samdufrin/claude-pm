@@ -26,6 +26,10 @@ Some issues should not be settled by Claude, even in deferred mode. For these, d
 - the choice touches a non-negotiable constraint in the project's `CLAUDE.md`;
 - no option is clearly better than the others.
 
+## Asking
+
+Ask as `conventions.md`'s **Asking** section says. Without the office tool, each pass asks its own question as step 4 says (`AskUserQuestion`, or plain text in a headless run). In an **office session** (the session has `mcp__office__ask_user`), the passes stay, one issue each, but the asking moves forward into one visit: see **Office session** below. Deferred mode asks nothing either way.
+
 ## Session and lock
 
 `<session>` is `${CLAUDE_SESSION_ID}`. If that's empty or still an unfilled `${…}` placeholder, make the fallback token conventions.md describes (Locks, The session) and use it all run. `<root>` is the code checkout's top level (`git rev-parse --show-toplevel`). Lock and phase commands are `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-lock.sh" "<root>" …`.
@@ -34,7 +38,7 @@ This skill holds the task lock (`task-T-042`) from step 1 to the end. Once it's 
 
 ## Steps
 
-Steps 1 and 2 happen once. Steps 3 to 5 make up one pass; run them up to five times, then do step 6.
+Steps 1 and 2 happen once. Steps 3 to 5 make up one pass; run them up to five times, then do step 6. In an office session, step 2b (the survey and the one visit) comes between step 2 and the first pass.
 
 ### 1. Find and read the task
 First read `${CLAUDE_PLUGIN_ROOT}/reference/conventions.md` (the operating rules: layout, sync, commit messages, asking) and `${CLAUDE_PLUGIN_ROOT}/reference/task-format.md`. Locate `.pm/` with `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-dir.sh"`; if it exits 1, stop with "pm is not set up in this clone: run /pm:docs-init." Then run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-sync.sh" "<pm>" "<session>"` and handle its exit code as `conventions.md` says (stop and report on 1, 2 or 4). Then run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-format.sh" "<pm>"`: on exit 6, stop with conventions.md's Format version message; on exit 1, stop and show its message. Then `git -C "<pm>" ls-files -s` must show no entry with mode `120000`; if one does, stop and name it (conventions.md, No symlinks).
@@ -45,12 +49,21 @@ Use the ID in `$ARGUMENTS` (`T-042`, or `42` for `T-042`; it must then match `^T
 
 **Take the task lock** before anything else changes: `pm-lock.sh "<root>" acquire task-T-042 "<session>" task-harden T-042`. On exit 4 another session holds it (conventions.md, Locks, Refused): ask once with `AskUserQuestion`, naming the holder from the printed `owner` file ("T-042 is being worked on: `/pm:<skill> <subject>` by session `<id>` (`<user>`), since <started>, now at <phase> <detail>."), with **Wait** (Recommended: the other session may still be running) and **Take over** (only if session `<id>` is no longer running). On **Take over**, run `pm-lock.sh "<root>" break task-T-042 "<session>" task-harden T-042` and carry on. On **Wait**, in deferred mode, or in a headless run (don't ask), stop with that message and the advice to wait for it to finish, changing nothing. Then note the phase: `pm-lock.sh "<root>" note "<session>" kickoff`.
 
-If the task is in `active/` (status `in-progress`, `built` or `blocked`), say so: code already exists, so a change to the task may need code changes too. Ask whether to go on before the first pass. In deferred mode, stop without editing the task and report the status: changing a task that already has code behind it needs the user.
+If the task is in `active/` (status `in-progress`, `built` or `blocked`), say so: code already exists, so a change to the task may need code changes too. Ask whether to go on before the first pass (in an office session, as the first item of step 2b's visit; if the answer is no, stop without editing). In deferred mode, stop without editing the task and report the status: changing a task that already has code behind it needs the user.
 
 ### 2. Check it against reality
 Note the phase: `pm-lock.sh "<root>" note "<session>" review`.
 
 For claims the task makes about existing code (file paths, class names, conventions, schema, behaviour), read the code and check them. Read the `.pm/` docs the task touches as well (`architecture/` and `workflows/`, found through `<pm>/README.md`'s "read when" lines) and check its claims about the project's rules against them. A task that's wrong about the codebase or the docs is an issue even if it reads clearly.
+
+### 2b. Office session: survey, then one visit
+Only in an office session, and not in deferred mode.
+
+1. **Survey.** Work out the issues the five passes will take, up to five, in step 3's priority order (the same choice step 3 would make pass by pass, made up front). For each, note whether the code, the `.pm/` docs or the task itself settles it without the user's judgement (step 4's first bullet). Don't edit the task yet.
+2. **One visit** for every remaining issue that needs the user: one `mcp__office__ask_user` call with an item per issue, its `context` the issue in two or three sentences (what the task says, why it's a problem, what an implementer might do wrong), as a `choice` with concrete options (your recommended one marked `recommended`, a one-line trade-off each in `detail`) or a `text` item for an open-ended one. If nothing needs the user, skip the visit.
+3. **Then the passes**, one issue at a time, as steps 3–5 say, taking the issues in the survey's order: step 3 takes the next surveyed issue (a pass may still swap in a worse issue its edits revealed, settled from the code or recorded as an Open question, never asked); step 4 settles it from the code or from its answer in the visit instead of asking; step 5 writes it back and commits it before the next pass.
+4. **Answers that open questions.** If answers raise sub-questions that block their issue, ask them all in **one** follow-up visit, before the first pass that needs them; that's the run's last visit (conventions.md, Asking). Anything still open after it, and any *separate* issue an answer raises, goes to Open questions.
+5. **"Your call"** answers are written as deferred mode writes its choices (step 5: `**Confirmed:**`, ending `Claude's call (deferred).`), or as an Open question when it's an issue Claude shouldn't settle (**Deferred mode**). **Let's talk** and **Cancelled** work as conventions.md says.
 
 ### 3. Pick one issue (each pass)
 On every pass after the first, work from the task as it now stands, including the edits earlier passes made. List the candidates to yourself, then choose the one that would cause the most damage if the implementer guessed wrong. Rough priority:
@@ -63,6 +76,7 @@ Don't re-raise something the task records as `**Confirmed:**` (including choices
 
 ### 4. Resolve it (each pass)
 - If the codebase, the `.pm/` docs or the task itself settles it without the user's judgement (a wrong path, a naming mismatch, a convention the repo already sets), fix it directly and say what you changed.
+- In an office session, the user's answer is already in from step 2b's visit: use it, and ask nothing here.
 - Otherwise, ask the user. Start with the issue in two or three sentences: what the task says, why it's a problem, and what an implementer might do wrong. Then ask with `AskUserQuestion`: concrete options, your recommended one first with "(Recommended)", and a one-line trade-off for each. Use plain text for open-ended questions. When `AskUserQuestion` isn't available (a headless `claude -p` run), ask the same question, with the same options numbered and the recommendation marked, in plain text as the last thing in your message, and end your turn; carry on from here when the answer arrives.
 - Ask follow-ups only as far as this one issue needs, including any new sub-question its answer raises. If the answer raises a *separate* issue, don't fix it in this pass. Add it to Open questions so a later pass (or run) picks it up.
 - In deferred mode, don't ask. Work out the options and pick the one you would have marked "(Recommended)". Settle any sub-questions the same way. If the issue is one Claude shouldn't settle (see **Deferred mode**), record it as an Open question instead.
@@ -83,7 +97,7 @@ If that changed the status, commit it the same way (`Harden T-042: mark it ready
 
 Then tell the user, briefly:
 - for each pass, the issue it picked and what's now in the task (the sections changed);
-- in deferred mode, a list of every decision Claude made (`D` number, the choice, and the main alternative it rejected) and every issue left as an Open question for the user, so the user can review them all in one place;
+- in deferred mode, or for the "Your call" answers of an office session, a list of every decision Claude made (`D` number, the choice, and the main alternative it rejected) and every issue left as an Open question for the user, so the user can review them all in one place;
 - about how many notable issues remain (unconfirmed defaults, open questions, others), with the likely next one in a line, or that the task is ready to build;
 - whether the `.pm/` commits were pushed (say once if `pm` has no upstream, so nothing was pushed);
 - the next step: `/pm:task-harden T-042` again in a fresh session if issues remain (when an agent is running this inside a loop, the next iteration does this), or `/pm:task-implement T-042` in a fresh session if it's ready. `/pm:task-implement` will list any unconfirmed defaults and ask whether to settle them or build with them as written, so building with a few left is a valid choice.

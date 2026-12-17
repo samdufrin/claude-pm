@@ -14,6 +14,7 @@ Arguments (`$ARGUMENTS`), in any order, both optional:
 
 Rules for the whole run:
 - First read `${CLAUDE_PLUGIN_ROOT}/reference/conventions.md` in full. It is the source of truth for the layout, release docs, versions, git flow, test merges, workflow files, commit messages and asking.
+- Ask as `conventions.md`'s **Asking** section says: `AskUserQuestion` (plain text in a headless run) without the office tool; in an office session (the session has `mcp__office__ask_user`), each point where this skill asks is one visit, never plain text: the version question (step 5.4) is one `choice` item, and a "Your call" answer takes the proposed version, named in the report.
 - `${CLAUDE_PLUGIN_ROOT}` is not set inside Bash. Write it out as the literal path this skill shows, and pass every path to scripts as an argument, quoted.
 - `<root>` is the project root (`git rev-parse --show-toplevel`), `<pm>` the path `pm-dir.sh` prints, `<default>` the default branch (conventions.md, Git flow). Run git with `git -C "<root>" …` or `git -C "<pm>" …`; never `cd` into `<pm>`.
 - **Never push the default branch or any tag.** Never force-push, never move or recreate a tag, never resolve a merge conflict yourself, never stash or discard the user's changes (the one reset this skill runs, in step 6, restores a tree it verified clean itself).

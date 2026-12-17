@@ -12,6 +12,7 @@ The argument (`$ARGUMENTS`) is the task ID: `T-042`, or `42` for `T-042`.
 
 Rules for the whole run:
 - First read `${CLAUDE_PLUGIN_ROOT}/reference/conventions.md` in full (layout, frontmatter, release docs, git flow, test merges, pushing, sync, commit messages, workflow files, asking) and `${CLAUDE_PLUGIN_ROOT}/reference/task-format.md` (the task body, `## Manual acceptance` and `## Outcome`).
+- Ask as `conventions.md`'s **Asking** section says: `AskUserQuestion` (plain text in a headless run) without the office tool; in an office session (the session has `mcp__office__ask_user`), each point where this skill asks is one visit, never plain text, and step 3's manual acceptance is one `checklist` item.
 - `${CLAUDE_PLUGIN_ROOT}` is not set inside Bash. Write it out as the literal path this skill shows, and pass every path to scripts as an argument, quoted.
 - `<root>` is the code checkout's top level (`git rev-parse --show-toplevel`, absolute), `<pm>` the path `pm-dir.sh` prints, `<default>` the default branch (as `conventions.md` says), `<id>` the task ID and `<branch>` the task's branch. Run git with `git -C "<root>" …` or `git -C "<pm>" …`; never `cd` into `<pm>`.
 - Never push the default branch or a tag. Never `--force`, never rebase or reset a code branch, never stash or discard the user's changes, never resolve a merge conflict yourself.
@@ -50,7 +51,9 @@ Do every check here before step 3. On any **stop** in this step, nothing has cha
 ## 3. Manual acceptance
 
 Note `kickoff`. If the task has a `## Manual acceptance` section with any unticked box (`- [ ]`), list the unticked checks word for word and ask one question with `AskUserQuestion`: "Did every manual acceptance check pass?", with the options **All passed** (record them as passed and close the task) and **Some failed** (change nothing; fix them first). This answer is the user's own acceptance, so neither option is marked as recommended. When `AskUserQuestion` isn't available (a headless `claude -p` run), ask the same question with the same two numbered options in plain text, after the list, as the last thing in your message, and end your turn; carry on from here when the answer arrives.
-- **Some failed:** **stop** with nothing changed. The task stays `built`. Say to run `/pm:task-implement <id>` (it asks which checks failed and fixes them), then rerun `/pm:task-close <id>`.
+
+In an office session (the session has `mcp__office__ask_user`; conventions.md, Asking), it's one visit with one `checklist` item: `question` "Which manual acceptance checks passed?", `checks` the unticked checks word for word. Every check marked passed means **All passed**. Any check failed or left as "Your call" (it isn't the user's pass) means **Some failed**: report each such check with the user's note. **Let's talk** and **Cancelled** work as conventions.md says.
+- **Some failed:** **stop** with nothing changed. The task stays `built`. List the failed checks with the user's notes, if any. Say to run `/pm:task-implement <id>` (it asks which checks failed and fixes them), then rerun `/pm:task-close <id>`.
 - **All passed:** remember to tick every box in step 6. Carry on.
 
 If every box is already ticked, or there's no such section (quick tasks have none), ask nothing. On a resumed close (step 2.5) don't ask either: the earlier run merged only after the checks passed, so tick any unticked boxes in step 6.
