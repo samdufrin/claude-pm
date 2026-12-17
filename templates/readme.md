@@ -8,6 +8,7 @@ This folder, `.pm/`, is a git worktree of the orphan `pm` branch. It holds the p
 - `workflows/`: how work is done here: how to check a change (`testing.md`) and how to release it (`release.md`). The pm skills read these and stop if a section they need isn't filled in.
 - `architecture/`: how the system is built, one doc per area.
 - `tasks/`: one file per task, `T-<n>-<slug>.md`. The folder shows its status: `backlog/` (proposed or ready), `active/` (being built, built or blocked), `done/` (merged).
+- `format`: the format version of this folder's files. The pm skills refuse to write here if it's newer than they understand; update the plugin then.
 - `releases/`: one file per release. `next.md` is the release being collected now; shipped releases are named by version (`1.1.0.md`); a hotfix waiting to ship is `hotfix-T-<n>.md`.
 
 ## Setup on a fresh clone

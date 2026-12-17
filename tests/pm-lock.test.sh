@@ -69,6 +69,15 @@ expect 0 'acquire --wait gets the lock once freed' L acquire --wait 10 commit c2
 wait
 expect 4 'acquire --wait gives up' L acquire --wait 1 commit c3 task-create new-task
 expect 0 'release commit' L release commit c2
+L acquire commit dead task-create new-task >/dev/null
+touch -t 202001010000 "$locks/commit/owner"
+expect 0 'a stale commit lock is taken over' L acquire commit c4 pm-commit x
+contains 'says it was stale' 'stale lock from dead'
+grep -qx 'session: dead' "$locks/commit/broken-from" && ok || bad 'stale commit lock keeps broken-from'
+L acquire task-T-500 dead task-harden T-500 >/dev/null
+touch -t 202001010000 "$locks/task-T-500/owner"
+expect 4 'a stale task lock is never taken over on its own' L acquire task-T-500 c4 task-harden T-500
+L release-all dead >/dev/null; L release-all c4 >/dev/null
 
 # ---- release
 expect 4 'release by a non-holder is refused' L release task-T-042 s2

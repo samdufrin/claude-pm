@@ -16,7 +16,8 @@ Rules for the whole run:
 - **Never write into the code repo.** This skill writes one file, the task, under `<pm>/tasks/backlog/`, and changes nothing else: no code, no `CLAUDE.md`, no branches, no tags. It only reads the code.
 - Every question uses `AskUserQuestion` (at most 4 questions per call, your recommended option first with "(Recommended)" and a one-line reason). If that tool isn't available (a headless `claude -p` run), ask the same questions, with the same options numbered and the recommendation marked, in plain text as the last thing in your message, and end your turn; carry on from that point when the answers arrive.
 - **Titles and commit messages.** Write `title:` in the frontmatter quoted as `conventions.md` says (double quotes when the title contains `: ` or ` #`, or starts with any of `"'[]{}&*!|>%@` or a backtick, with `\` and `"` escaped inside); the `# <id>: <title>` heading and commit messages use the plain title. Pass every commit message to `pm-commit.sh` in single quotes, with each `'` in it written as `'\''`, never in double quotes, so the title's `$( )`, backticks and `"` stay literal.
-- When a step says **stop**, end the run with a short report: what you found, what (if anything) this run changed, and what the user should do.
+- `<session>` is `${CLAUDE_SESSION_ID}`. If that's empty or still an unfilled `${…}` placeholder, make the fallback token conventions.md describes (Locks, The session) and use it all run. This skill takes no task or workbench lock and notes no phase; it holds only the `commit` lock, from just before it picks the ID until the task file is committed under its final ID (sections 6 and 7; conventions.md, Task IDs).
+- When a step says **stop**, end the run with a short report: what you found, what (if anything) this run changed, and what the user should do. A stop while this run holds the `commit` lock releases it first: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-lock.sh" "<root>" release commit "<session>"`. If that, or `pm-commit.sh`, exits 5, the lock was taken over: stop at once, commit and release nothing more, and report what this run had done (conventions.md, Locks, Taken over).
 
 ## 1. Read the arguments
 
@@ -27,7 +28,7 @@ Rules for the whole run:
 ## 2. Locate and sync `.pm/`
 
 1. `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-dir.sh"`. If it exits 1, **stop**: "pm is not set up in this clone: run /pm:docs-init."
-2. `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-sync.sh" "<pm>"`, handling its exit code as `conventions.md` says (1: stop and show its message; 2: stop and report the conflicting files). If it printed `not synced: pm has no upstream`, remember to say once in the report that nothing was pushed. Then `git -C "<pm>" ls-files -s` must show no entry with mode `120000`; if one does, **stop** and name it (conventions.md, No symlinks).
+2. `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-sync.sh" "<pm>" "<session>"`, handling its exit code as `conventions.md` says (1: stop and show its message; 2: stop and report the conflicting files; 4: stop and name the holder). Then `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-format.sh" "<pm>"`: exit 6, **stop** with conventions.md's Format version message; exit 1, **stop** and show its message. If it printed `not synced: pm has no upstream`, remember to say once in the report that nothing was pushed. Then `git -C "<pm>" ls-files -s` must show no entry with mode `120000`; if one does, **stop** and name it (conventions.md, No symlinks).
 3. Read `<pm>/README.md`.
 
 This skill doesn't block on undefined workflow sections: it reads `workflows/testing.md` for the check commands it names, and if neither `## Targeted checks` nor `## Full check` is filled in, it names a concrete check of its own instead.
@@ -89,13 +90,16 @@ Ask a few questions per round, wait for the answers, then ask the next round. Ke
 
 An ID is claimed by pushing the file, so do these steps back to back, with nothing in between.
 
-1. **Sync again:** `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-sync.sh" "<pm>"` (the interview may have taken a while), handling its exit code as in section 2.
-2. **Next ID:** `<id>` is the output of `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-task-id.sh" "<pm>"`. It must match `^T-[0-9]{3,}$`; if not, **stop** and show it.
-3. **Write** `<pm>/tasks/backlog/<id>-<slug>.md`, the slug made from the title as `conventions.md` says (lowercase, apostrophes dropped, non-ASCII transliterated or dropped, only `a-z`, `0-9` and `-`, at most 40 characters cut at a word boundary, `task` if nothing is left). Fill `{{id}}`, `{{title}}` (quoted in `title:` when the rule calls for it, plain in the heading), `{{type}}`, `{{priority}}`, `{{owner}}` (`git -C "<root>" config user.name`) and `{{date}}` (`date +%F`), and the body. Then check that no `{{` is left in the file (`grep -n '{{' <file>` prints nothing), that its `id:` and `# <id>: <title>` heading match the filename, and that `title:` is quoted if the quoting rule calls for it.
-4. **Commit and push:** `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-commit.sh" "<pm>" 'Add <id> <title>'` (e.g. `'Add T-042 Shopping list'`, or `'Add T-042 Don'\''t lose drafts'` for a title with an apostrophe). Then follow its exit code:
-   - **0:** go to section 7 (if it printed `not pushed: no upstream`, there's nothing to collide with: skip section 7).
+1. **Sync again:** `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-sync.sh" "<pm>" "<session>"` (the interview may have taken a while), handling its exit code as in section 2, and check the format again as there.
+2. **Take the commit lock:** `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-lock.sh" "<root>" acquire --wait 60 commit "<session>" task-create new-task`. It waits up to a minute while another session commits. On exit 4, **stop**, naming the holder from the printed `owner` file, with nothing written: the task isn't created yet, so say to rerun `/pm:task-create` (the interview answers are in this conversation to reuse). From here until the file is committed under its final ID, this run holds the lock.
+3. **Next ID:** `<id>` is the output of `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-task-id.sh" "<pm>"`. It must match `^T-[0-9]{3,}$`; if not, **stop** and show it.
+4. **Write** `<pm>/tasks/backlog/<id>-<slug>.md`, the slug made from the title as `conventions.md` says (lowercase, apostrophes dropped, non-ASCII transliterated or dropped, only `a-z`, `0-9` and `-`, at most 40 characters cut at a word boundary, `task` if nothing is left). Fill `{{id}}`, `{{title}}` (quoted in `title:` when the rule calls for it, plain in the heading), `{{type}}`, `{{priority}}`, `{{owner}}` (`git -C "<root>" config user.name`) and `{{date}}` (`date +%F`), and the body. Then check that no `{{` is left in the file (`grep -n '{{' <file>` prints nothing), that its `id:` and `# <id>: <title>` heading match the filename, and that `title:` is quoted if the quoting rule calls for it.
+5. **Commit and push:** `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-commit.sh" "<pm>" "<session>" 'Add <id> <title>' 'tasks/backlog/<id>-<slug>.md'` (e.g. `'Add T-042 Shopping list'`, or `'Add T-042 Don'\''t lose drafts'` for a title with an apostrophe). Then follow its exit code:
+   - **0:** go to section 7 (if it printed `not pushed: no upstream`, there's nothing to collide with: release the commit lock and skip section 7).
    - **2:** see "Same filename" in section 7.
    - **3:** **stop.** The task is committed locally as `<id>` but not pushed, so the ID isn't claimed yet. Tell the user that origin's `pm` kept moving, and to run `git -C .pm pull --rebase` and `git -C .pm push` once it settles, then check that no other `<id>-*.md` arrived in `.pm/tasks/` (if one did, it keeps the ID: renumber yours as section 7 says).
+   - **6:** **stop** and show the script's message (update the pm plugin). Nothing was committed; the file is written but uncommitted at its path: say to rerun `/pm:task-create` once that's fixed, and delete the file only if the user asks.
+   - **5:** **stop** at once (see the rules at the top): nothing was committed.
    - **1:** **stop** and show the script's message. If `git -C "<pm>" log -1 --format=%s` prints `Add <id> <title>`, the task is committed locally but not pushed, so its ID isn't claimed yet: say so, as for exit 3.
 
 ## 7. Check for a collision
@@ -106,15 +110,17 @@ Someone else may have claimed the same ID in the moment between your sync and yo
 1. `<new>` is the output of `next-task-id.sh "<pm>"` again.
 2. `git -C "<pm>" mv tasks/backlog/<id>-<slug>.md tasks/backlog/<new>-<slug>.md`.
 3. In the moved file, change `id: <id>` to `id: <new>` and the heading `# <id>: <title>` to `# <new>: <title>`. Change nothing else, and never touch the other task's file.
-4. `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-commit.sh" "<pm>" 'Renumber <id> to <new>'` (e.g. `Renumber T-042 to T-043`). On exit 0, `<new>` is now your ID: check again from the top of this section, until no other file shares it. On any other exit, **stop** and report it with the script's output (your task is committed under `<new>`, locally at least).
+4. `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-commit.sh" "<pm>" "<session>" 'Renumber <id> to <new>' 'tasks/backlog/<id>-<slug>.md' 'tasks/backlog/<new>-<slug>.md'` (e.g. `Renumber T-042 to T-043`). On exit 0, `<new>` is now your ID: check again from the top of this section, until no other file shares it. On any other exit, **stop** and report it with the script's output (your task is committed under `<new>`, locally at least).
 
 Nobody can have referred to the new ID yet, so renumbering is safe.
+
+When no other file shares the ID, release the commit lock: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-lock.sh" "<root>" release commit "<session>"`.
 
 **Same filename.** `pm-commit.sh` exited 2 and the files after its `conflict:` line are exactly your own file (`tasks/backlog/<id>-<slug>.md`): someone pushed a file with the same name first. The script already aborted its rebase, so your `Add <id> <title>` commit is the local `HEAD`.
 1. Check that `git -C "<pm>" log -1 --format=%s` prints `Add <id> <title>`. If it doesn't, **stop** and report.
 2. Undo your commit, keeping the file: `git -C "<pm>" reset HEAD~1`. This is a mixed reset: your file is left untracked and nothing stays staged. Never use `--hard`.
-3. Move your file out of `<pm>`: run `mktemp -d` on its own and note the path it prints; shell variables don't survive between commands, so write that literal path in every later command. Then `mv "<pm>/tasks/backlog/<id>-<slug>.md" "<that path>/"`. `git -C "<pm>" status --porcelain` must now print nothing.
-4. Go back to section 6 from step 1 (sync, a new ID, write the file under the new ID with the new `id:` and heading, commit as `Add <new> <title>`), using the content you moved aside. Afterwards, delete the temporary copy.
+3. Move your file out of `<pm>`: run `mktemp -d` on its own and note the path it prints; shell variables don't survive between commands, so write that literal path in every later command. Then `mv "<pm>/tasks/backlog/<id>-<slug>.md" "<that path>/"`. `git -C "<pm>" status --porcelain` must no longer list it (another session's files may be listed while it holds a pm lock: leave them alone).
+4. Go back to section 6 from step 1 (sync, still with `"<session>"` since this run holds the commit lock, then the lock, which it already holds, a new ID, write the file under the new ID with the new `id:` and heading, commit as `Add <new> <title>`), using the content you moved aside. Afterwards, delete the temporary copy.
 
 If the conflict lists any other file, it isn't an ID collision: **stop** and report the conflicting files, as `conventions.md` says for exit 2 (your commit stays local).
 

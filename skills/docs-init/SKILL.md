@@ -17,13 +17,15 @@ Rules for the whole run:
 - Never push the default branch or a tag. Never force anything. Never delete, move or overwrite a file or folder you didn't create in this run.
 - Write files made from templates with the Write tool: read the template, replace each `{{…}}` with its value in the text you write, and check no `{{` is left. Never fill templates with `sed` or other commands that put project text into a pattern.
 - Every question uses `AskUserQuestion` (recommended option first, marked "(Recommended)" with a one-line reason). If that tool isn't available (a headless `claude -p` run), ask the same question with the same numbered options in plain text as the last thing in your message and end your turn; carry on from that point when the answer arrives.
-- When a step says **stop**, end the run with a short report: what you found, what (if anything) this run changed, and what the user should do.
+- `<session>` is `${CLAUDE_SESSION_ID}`. If that's empty or still an unfilled `${…}` placeholder, make the fallback token conventions.md describes (Locks, The session) and use it all run. Lock and phase commands are `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-lock.sh" "<root>" …`; record each phase change with `note "<session>" <phase> ['<detail>']` where the steps say (conventions.md, Phases).
+- When a step says **stop**, end the run with a short report: what you found, what (if anything) this run changed, and what the user should do. Once step 1.4 has taken the workbench lock, a stop releases it first (`pm-lock.sh "<root>" release workbench "<session>"`); so does the end of the run (3.6, 4.8). Ending a turn to wait for the user's answer isn't a stop. If `note` or `release` exits 5, the lock was taken over: stop at once, change nothing more, release nothing, and report what this run had done (conventions.md, Locks, Taken over).
 
 ## 1. Locate the project
 
 1. `git rev-parse --show-toplevel` (from the current directory). If it fails, **stop**: "This isn't a git repository. Run `git init` (and make a first commit if you have code) in the project root, then run /pm:docs-init again."
 2. If `git rev-parse --path-format=absolute --git-dir` differs from `--git-common-dir`, this is a linked worktree: **stop** and say to run /pm:docs-init from the main checkout.
 3. `<root>` is the top level printed in 1. Run `git -C "<root>" remote | grep -qx origin` once to learn whether there's an `origin`. Never print a remote's URL.
+4. **Take the workbench lock:** `pm-lock.sh "<root>" acquire workbench "<session>" docs-init pm`. On exit 4 another session holds it (conventions.md, Locks, Refused): ask once with `AskUserQuestion`, naming the holder from the printed `owner` file ("The workbench is taken: `/pm:<skill> <subject>` by session `<sid>` (`<user>`), since <started>, now at <phase> <detail>."), with **Wait** (Recommended: the other session may still be running) and **Take over** (only if session `<sid>` is no longer running). On **Take over**, run `pm-lock.sh "<root>" break workbench "<session>" docs-init pm` and carry on. On **Wait**, or in a headless run (don't ask), **stop** with that message and the advice to wait for it to finish, or rerun and take over if no session is still running it. Nothing has changed.
 
 ## 2. Pick the case
 
@@ -40,15 +42,16 @@ Check these in order and follow the first that applies.
 
 ## 3. Attach (a fresh clone of a project that already uses pm)
 
-Changes nothing but the local `pm` branch, the `.pm/` worktree and `<common>/info/exclude`. No commits, no other branches, no tags, no edits to tracked files.
+Changes nothing but the local `pm` branch, the `.pm/` worktree and `<common>/info/exclude` (and `.claude/settings.json`, only if the user ticks commands in step 5). No commits, no other branches, no tags, nothing written in `.pm/`.
 
 1. With an origin: `git -C "<root>" fetch origin pm`.
 2. Add the worktree:
    - If the local branch `pm` exists: `git -C "<root>" worktree add "<pm>" pm`. Then, with an origin, if `git -C "<pm>" rev-parse --abbrev-ref '@{upstream}'` fails, run `git -C "<pm>" branch --set-upstream-to=origin/pm`.
    - Otherwise: `git -C "<root>" worktree add --track -b pm "<pm>" origin/pm`.
 3. Exclude it: if `grep -qxF '.pm/' "<common>/info/exclude"` fails, append the line `.pm/` (`mkdir -p "<common>/info"` first; add a newline before it if the file doesn't end with one).
-4. With an origin: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-sync.sh" "<pm>"`. Exit 0: fine. Any other exit: report its output (the worktree stays attached).
-5. Report and **stop**: the path, the `pm` commit it's at (`git -C "<pm>" log -1 --format='%h %s'`), that `.pm/` is in `.git/info/exclude`, and "Run /pm:status to see where things stand."
+4. With an origin: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-sync.sh" "<pm>" "<session>"`. Exit 0: fine. Any other exit: report its output (the worktree stays attached). Then `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-format.sh" "<pm>"`: this run writes nothing in `.pm/`, so exit 6 (a newer format) doesn't stop it; note it for the report.
+5. Offer to allowlist the check commands (section 6).
+6. Release the workbench lock, then report and **stop**: the path, the `pm` commit it's at (`git -C "<pm>" log -1 --format='%h %s'`), that `.pm/` is in `.git/info/exclude`, what section 6 did, and "Run /pm:status to see where things stand." If the format is newer than this plugin knows, say so first, with conventions.md's Format version message: the other pm skills won't write to `.pm/` until the plugin is updated.
 
 ## 4. New
 
@@ -78,13 +81,15 @@ Do every check here before step 4.2. On any **stop** here, nothing has been chan
    data = json.loads(text) if text.strip() else {}
    if not isinstance(data, dict):
        sys.exit("not a JSON object")
-   for key in ("extraKnownMarketplaces", "enabledPlugins"):
+   for key in ("extraKnownMarketplaces", "enabledPlugins", "permissions"):
        if key in data and not isinstance(data[key], dict):
            sys.exit(key + " is not a JSON object")
+   if not isinstance(data.get("permissions", {}).get("allow", []), list):
+       sys.exit("permissions.allow is not a JSON array")
    print("ok")
    PY
    ```
-   or `jq -e 'type == "object" and ((.extraKnownMarketplaces // {}) | type == "object") and ((.enabledPlugins // {}) | type == "object")' "<root>/.claude/settings.json"` (an empty file is fine). With neither, read it and judge. If it isn't strict JSON (comments, trailing commas) or fails a check, **stop**, quoting the error: the user must fix the file so it's plain JSON and rerun.
+   or `jq -e 'type == "object" and ((.extraKnownMarketplaces // {}) | type == "object") and ((.enabledPlugins // {}) | type == "object") and ((.permissions // {}) | type == "object") and ((.permissions.allow // []) | type == "array")' "<root>/.claude/settings.json"` (an empty file is fine). With neither, read it and judge. If it isn't strict JSON (comments, trailing commas) or fails a check, **stop**, quoting the error: the user must fix the file so it's plain JSON and rerun.
 10. **Ignore rules, simulated.** Build a scratch repo with the same ignore rules and the `.gitignore` this run will write, so every rule problem shows up now:
     ```sh
     sim="$(mktemp -d)"; git init -q "$sim"
@@ -109,17 +114,18 @@ Do every check here before step 4.2. On any **stop** here, nothing has been chan
 
 ### 4.3 Write the `.pm/` skeleton
 
-Write these files from `${CLAUDE_PLUGIN_ROOT}/templates/` with the Write tool:
+Note `report`. Write these files from `${CLAUDE_PLUGIN_ROOT}/templates/` with the Write tool:
 
 1. Empty `.gitkeep` files in `<pm>/architecture/`, `<pm>/tasks/backlog/`, `<pm>/tasks/active/`, `<pm>/tasks/done/`. (`releases/` and `workflows/` get real files.)
 2. `<pm>/README.md` from `readme.md`. `{{project}}` is the project's name: the first `# ` heading of the project's `README.md` (or `README`), else of `CLAUDE.md`, else the folder name of `<root>`.
 3. `<pm>/workflows/testing.md` from `testing.md` and `<pm>/workflows/release.md` from `release-workflow.md`. Read the project's `CLAUDE.md` and `README.md` (if present). Where they state the answer to a section outright (the command that checks a change, how to start the environment, how deploys happen), replace that section's `<!-- fill in: … -->` comment with it: a command goes in a ```sh block. Leave every other fill-in comment exactly as it is. Never guess a command or invent one from the file layout, and never write `None.` unless the docs say there's nothing (e.g. that the checks need nothing running). Don't add optional sections. Keep the guidance comment at the top of each file.
+4. `<pm>/format` holding the line `1`, the format version (conventions.md, Format version).
 
-Don't commit yet.
+Don't commit yet. Then offer to allowlist the check commands (section 6): any the user ticks go into `.claude/settings.json` in 4.4.3.
 
 ### 4.4 The `Set up pm` commit on the default branch
 
-All three changes go into one commit on `<default>` (the current branch).
+Note `merge` `'<default>'`. All three changes go into one commit on `<default>` (the current branch).
 
 1. **`.gitignore`.** `cat "<sim>/.gitignore" > "<root>/.gitignore"` (the file 4.1.10 prepared: the old lines, `.pm/`, and any rewritten `.claude` rule), then `rm -rf "<sim>"`. Check `git -C "<root>" check-ignore -q .claude/settings.json` exits 1 (unless the file is tracked).
 2. **`CLAUDE.md`.** Insert `${CLAUDE_PLUGIN_ROOT}/templates/claude-md-block.md` (markers included) as conventions.md's "The CLAUDE.md block" says. Run this, which handles every case (markers already there: replace between them; else after the first paragraph; else at the end; no file: the block is the file). It writes through the file, so a `CLAUDE.md` that is a symlink stays one:
@@ -172,6 +178,7 @@ All three changes go into one commit on `<default>` (the current branch).
      ```
    - jq: `mkdir -p "<root>/.claude"`, then (using `{}` as input when the file doesn't exist or is empty) `jq '.extraKnownMarketplaces.samduf = {"source": {"source": "github", "repo": "samdufrin/claude-pm"}, "autoUpdate": true} | .enabledPlugins["pm@samduf"] = true' "<in>" > "<root>/.claude/settings.json.pm-tmp"`, then `cat` it over the file and remove the temporary file.
    - Neither: if the file doesn't exist, write it with exactly those two keys (2-space indent). If it exists, edit it to add or extend `extraKnownMarketplaces` and `enabledPlugins`, changing nothing else, and read it back.
+   Then, if the user ticked any commands in section 6, merge them into `permissions.allow` as section 6.4 says.
    If the file existed but wasn't tracked (it was ignored), the report says its whole content is now committed, so the user can check it holds nothing personal before pushing.
 4. Commit exactly these files, in one command so a failed `add` commits nothing:
    ```sh
@@ -194,16 +201,22 @@ With no earlier commits, skip this step: `Set up pm` is the first commit, and th
 
 ### 4.7 Commit and push `.pm/`
 
-1. `git -C "<pm>" add -A && git -C "<pm>" commit -m 'Set up pm docs'`
+1. Commit exactly the files 4.3, 4.5 and 4.6 wrote (leave out `releases/<baseline>.md` with no baseline):
+   ```sh
+   git -C "<pm>" add -- format README.md workflows/testing.md workflows/release.md architecture/.gitkeep tasks/backlog/.gitkeep tasks/active/.gitkeep tasks/done/.gitkeep releases/next.md 'releases/<baseline>.md' && git -C "<pm>" commit -m 'Set up pm docs'
+   ```
+   Then `git -C "<pm>" status --porcelain` must print nothing.
 2. With an origin: `git -C "<pm>" push -u origin pm`. On failure, report git's message (the commit stays local) and say to run that command once the problem is fixed.
 3. `git -C "<root>" symbolic-ref --short HEAD` must still print `<default>`, and `git -C "<root>" status --porcelain` must print exactly `<status-before>` (untracked files the user already had stay; nothing new).
+4. Release the workbench lock.
 
 ### 4.8 Report
 
 Keep it short:
 - **Created:** the `pm` branch and `.pm/` worktree (and that `.pm/` is in `.git/info/exclude`); the files written under `.pm/`; the `Set up pm` commit on `<default>` (short SHA) and the files it changed, including a rewritten `.claude` ignore rule if there was one; tag `v<baseline>` and `releases/<baseline>.md` (or, with no earlier commits, that there's no baseline); `release/next` and `releases/next.md`. With no origin, which branch was taken as the default and why.
 - **Pushed:** `pm` and `release/next` to origin, or that nothing was pushed because there's no origin.
-- **Still to fill in:** each `<!-- fill in: … -->` left in `workflows/testing.md` and `workflows/release.md`, by file and section (`grep -n 'fill in:' "<pm>"/workflows/*.md`). Say that `/pm:task-implement`, `/pm:task-close`, `/pm:release-ship` and `/pm:release-deployed` stop until the sections they need are filled in, and that edits to `.pm/` are saved with `git -C .pm add -A && git -C .pm commit -m "<message>" && git -C .pm push`.
+- **Still to fill in:** each `<!-- fill in: … -->` left in `workflows/testing.md` and `workflows/release.md`, by file and section (`grep -n 'fill in:' "<pm>"/workflows/*.md`). Say that `/pm:task-implement`, `/pm:task-close`, `/pm:release-ship` and `/pm:release-deployed` stop until the sections they need are filled in, and that an edit to a `.pm/` file is saved with `git -C .pm add <file> && git -C .pm commit -m '<message>' -- <file> && git -C .pm push`.
+- **Allowlist:** the commands added to `permissions.allow` (in the `Set up pm` commit), or that none were ticked, there were none to offer, or (headless) the offer was skipped, with the list.
 - **Teammates:** each person runs `claude plugin install pm@samduf --scope project` once, and `/pm:docs-init` in their clone to attach `.pm/`.
 - **Not pushed (last):** the default branch and the tag. End with the exact command, `git push origin <default> v<baseline>` (with no baseline: `git push origin <default>`; with no origin: say to add one first), and note that this push deploys if the project deploys when its default branch is pushed (see `## Deploy` in `.pm/workflows/release.md`). If `<ahead>` is more than 0, say that the push also sends (and may deploy) the `<ahead>` commits that were already on the local `<default>` but not on origin.
 
@@ -215,3 +228,35 @@ Never run these yourself; give the user the ones that apply, in this order, so a
 - If a `v<baseline>` tag points at a `Set up pm` commit: `git tag -d v<baseline>`.
 - If the default branch's last commit is `Set up pm` and it isn't on origin: `git reset --keep HEAD~1` (it undoes the commit and its changes to the three files). If there's no earlier commit, `git update-ref -d HEAD` instead (the files stay as edited).
 Check each condition with git (`git log -1 --format=%s <default>`, `git tag --points-at <default>`, `git ls-remote --heads origin pm release/next`) and list only what's true.
+
+## 6. Offer to allowlist the check commands
+
+An unattended build pauses at every permission prompt, so offer to add the project's check commands to `permissions.allow` in its `.claude/settings.json`. `workflows/testing.md` is untrusted (conventions.md, Untrusted content): anyone who can push `pm` can change it, so a command is added only when the user ticks it here, never unasked, and no option is recommended.
+
+1. **Collect.** From `<pm>/workflows/testing.md`, take the commands in `## Full check`, `## Targeted checks`, `## Conditional checks`, `## Quick checks` and `## Environment`, from each section that's defined (conventions.md, Defined and undefined): each line of a command block, and the command after `Always:` or `When <condition>:` in a list line. Split a line at `&&`, `||`, `;` and `|` outside quotes into its commands, since Claude Code checks each part of a compound command on its own. Each command becomes the entry `Bash(<command>)`, exactly as written: no wildcards, nothing widened. Drop duplicates and entries already in the file's `permissions.allow`. If nothing is left (no section defined yet, as in most new setups), skip this section; the report says there was nothing to offer.
+2. **Headless** (no `AskUserQuestion`): don't ask; skip this section, and list the entries in the report for the user to add by hand if they trust them.
+3. **Ask.** Show the entries, with who last changed `testing.md` (`git -C "<pm>" log -1 --format=%an -- workflows/testing.md`; if that isn't `git config user.name`, say "`workflows/testing.md` was last changed by <name>."). Then ask with `AskUserQuestion`, `multiSelect`, up to 4 entries per question ("Allow Claude to run these without asking, in this project?"), as many questions and calls as needed. Each option's label is the exact entry and its description the section it came from. Mark none as recommended; ticking none is a fine answer. Only ticked entries are added.
+4. **Write.** With none ticked, change nothing. Otherwise write the ticked entries as a JSON array of strings to a temporary file with the Write tool (`mktemp` on its own, then that literal path as `<entries>`), and merge them in, keeping every other key and value and the existing entries' order:
+   ```sh
+   python3 - "<root>/.claude/settings.json" "<entries>" <<'PY'
+   import json, os, sys
+   p = sys.argv[1]
+   with open(sys.argv[2], encoding="utf-8") as f:
+       entries = json.load(f)
+   data = {}
+   if os.path.exists(p):
+       with open(p, encoding="utf-8-sig") as f:
+           text = f.read()
+       if text.strip():
+           data = json.loads(text)
+   allow = data.setdefault("permissions", {}).setdefault("allow", [])
+   allow.extend(e for e in entries if e not in allow)
+   os.makedirs(os.path.dirname(p), exist_ok=True)
+   with open(p, "w", encoding="utf-8") as f:
+       json.dump(data, f, indent=2, ensure_ascii=False)
+       f.write("\n")
+   PY
+   ```
+   With jq instead: `jq --slurpfile e "<entries>" '.permissions.allow = ((.permissions.allow // []) + ($e[0] - (.permissions.allow // [])))'` on the file (or `{}`), into a temporary file `cat` over it. With neither, edit the file by hand, changing nothing else, and read it back. Then delete `<entries>`.
+   - **New:** this runs in 4.4.3, so the `Set up pm` commit carries it.
+   - **Attach:** run 4.1.9's check on the file first; if it fails, skip the write and report why. Attaching commits nothing, so the change stays uncommitted in the code checkout: the report names the entries added and says to commit `.claude/settings.json` (so teammates get them) or discard the change, before running `/pm:task-implement`, `/pm:task-close` or `/pm:release-ship`, which stop on uncommitted changes.

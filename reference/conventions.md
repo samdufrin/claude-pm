@@ -201,9 +201,9 @@ Files in `.pm/` (task bodies, release docs, workflow and architecture docs) and 
 
 ## Format version
 
-`<pm>/format` holds one integer: the version of the `.pm/` layout and file formats. It starts at `1`, and goes up whenever this file or `task-format.md` changes something already-written files must follow. `/pm:docs-init` writes it when it creates `.pm/`; in an older `.pm/` without one, `pm-commit.sh` adds `format` (`1`) to the first commit it makes.
+`<pm>/format` holds one integer: the version of the `.pm/` layout and file formats. It starts at `1`, and goes up whenever this file or `task-format.md` changes something already-written files must follow. `/pm:docs-init` writes it when it creates `.pm/` (that first commit of a brand-new worktree is a plain `git commit` of the files it names, outside the commit lock, since no other session can be using that `.pm/` yet); in an older `.pm/` without one, `pm-commit.sh` adds `format` (`1`) to the first commit it makes.
 
-Every skill that writes to `.pm/` runs `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-format.sh" "<pm>"` right after syncing, before changing anything. Exit 6 means the format is newer than this plugin knows: **stop** before changing anything, with "This .pm/ uses format <n>, newer than this pm plugin understands: update the pm plugin (`/plugin update pm`), then rerun." `pm-commit.sh` refuses such a commit too (exit 6), as a backstop. `/pm:status` only reads, so it reports a newer format under loose ends instead of stopping. How to migrate an older format is decided with the first change that needs it.
+Every skill that writes to `.pm/` (`/pm:docs-init` attaching an existing `pm` branch writes nothing there, so it only reports a newer format) runs `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-format.sh" "<pm>"` right after syncing, before changing anything. Exit 6 means the format is newer than this plugin knows: **stop** before changing anything, with "This .pm/ uses format <n>, newer than this pm plugin understands: update the pm plugin (`/plugin update pm`), then rerun." `pm-commit.sh` refuses such a commit too (exit 6), as a backstop. `/pm:status` only reads, so it reports a newer format under loose ends instead of stopping. How to migrate an older format is decided with the first change that needs it.
 
 ## Locks
 
@@ -241,7 +241,7 @@ Each skill **acquires** its locks first: right after syncing, checking the forma
 
 When `acquire` exits 4, **stop before changing anything** (release any lock this run already took), naming the holder from the printed `owner` file: "The workbench is taken: `/pm:task-implement T-041` by session `<id>` (`<user>`), since 14:02, now at `<phase>` `<detail>`. Wait for it to finish. If no session is still running it, rerun and choose to take it over." For a task lock say "T-042 is being worked on: …".
 
-Nothing breaks a lock on its own, since pm can't tell whether the other session is still alive. Before stopping, when `AskUserQuestion` is available, ask once with two options: **Wait** (Recommended: the other session may still be running) and **Take over** (only if session `<id>` is no longer running). On **Wait**, stop as above. On **Take over**, run `pm-lock.sh "<root>" break <lock> "<session>" <skill> <subject>` and carry on with the run from where it acquires its locks. In a headless run (no `AskUserQuestion`), don't ask: stop.
+Nothing breaks a task or workbench lock on its own, since pm can't tell whether the other session is still alive. The one exception is the `commit` lock, which is only ever held for seconds: `acquire` treats one older than 10 minutes as left by a crash and takes it over (keeping `broken-from`), so a crashed commit can't block every later one. Before stopping, when `AskUserQuestion` is available, ask once with two options: **Wait** (Recommended: the other session may still be running) and **Take over** (only if session `<id>` is no longer running). On **Wait**, stop as above. On **Take over**, run `pm-lock.sh "<root>" break <lock> "<session>" <skill> <subject>` and carry on with the run from where it acquires its locks. In a headless run (no `AskUserQuestion`), or in a mode that doesn't ask (`/pm:task-harden --defer-decisions`), don't ask: stop.
 
 ### Taken over
 
@@ -269,7 +269,7 @@ Note `waiting` right before ending a turn to wait for background agents, and the
 
 One short imperative subject line: no body, no trailer, no co-author line, no ticket prefix.
 
-**Quoting.** A message that contains a title (or any other text from the user) is passed to the shell in single quotes, with each `'` in it written as `'\''`, never inside double quotes, so `$( )`, backticks, `"` and `\` stay literal: `pm-commit.sh "<pm>" 'Add T-042 Don'\''t lose drafts'`, `git commit -m 'Merge T-042 Show "$PATH" in the log'`. Use the plain (unquoted, unescaped) title, as the `# T-042: <title>` heading has it.
+**Quoting.** A message that contains a title (or any other text from the user) is passed to the shell in single quotes, with each `'` in it written as `'\''`, never inside double quotes, so `$( )`, backticks, `"` and `\` stay literal: `pm-commit.sh "<pm>" "<session>" 'Add T-042 Don'\''t lose drafts' 'tasks/backlog/T-042-dont-lose-drafts.md'`, `git commit -m 'Merge T-042 Show "$PATH" in the log'`. Use the plain (unquoted, unescaped) title, as the `# T-042: <title>` heading has it.
 
 `.pm/` commits use exactly these forms:
 
@@ -305,7 +305,7 @@ Code commits:
 - `/pm:task-create` syncs, then takes the `commit` lock (`pm-lock.sh "<root>" acquire --wait 60 commit "<session>" task-create new-task`), runs it, writes the file, and commits and pushes it at once with `pm-commit.sh`, so the ID is claimed as soon as possible. Then it checks for a collision:
   - **Different slug** (after the commit, `tasks/` holds another `T-042-*.md` that the rebase brought in): the other file reached origin first and keeps the ID. Run `next-task-id.sh` again, `git -C "<pm>" mv` your file to the new ID, change `id:` and the `# T-…` heading, and commit `Renumber T-042 to T-043`. Check again, until there's no collision. Nobody can have referred to the new ID yet.
   - **Same filename** (`pm-commit.sh` exits 2 with a conflict on that one file, its rebase already aborted): undo your commit with `git -C "<pm>" reset HEAD~1` (a mixed reset, so the file is left untracked and nothing stays staged), move your file out of `<pm>` (to a temporary path) so the tree is clean, run `pm-sync.sh`, get a new ID, write the file back under it with the new `id:` and heading, and commit again. A conflict on any other file is a normal exit 2: stop and report.
-- It releases the `commit` lock once the file is committed under its final ID (and on every stop), so two sessions creating tasks at once can't take the same ID. `pm-commit.sh` keeps a `commit` lock its caller already holds; while holding it, run `pm-sync.sh "<pm>" "<session>"` (with the session), or it waits on its own caller.
+- It releases the `commit` lock once the file is committed under its final ID (and on every stop), so two sessions creating tasks at once can't take the same ID. `pm-commit.sh` keeps a `commit` lock its caller already holds. Skills always pass their session to `pm-sync.sh "<pm>" "<session>"`: while holding the commit lock it would otherwise wait on its own caller, and it tells the session's own leftovers from another session's work in progress.
 - The report names the final ID, and says it was renumbered if it was.
 
 ## Git flow

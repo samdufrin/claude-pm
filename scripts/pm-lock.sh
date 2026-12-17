@@ -22,7 +22,8 @@
 #              already holds succeeds ("already held"), so a rerun or a
 #              resumed session carries on. --wait retries for up to that many
 #              seconds while another session holds it (for the short-lived
-#              commit lock).
+#              commit lock). A commit lock older than 10 minutes is taken
+#              over as stale (commits take seconds).
 # release      frees the lock if <session> holds it; a lock that isn't held
 #              is fine (exit 0, "not held").
 # release-all  frees every lock <session> holds, in every worktree of the
@@ -162,6 +163,14 @@ try_acquire() { # try_acquire <name> <session> <skill> <subject>; 0 taken, 4 hel
     holder=$(field "$d/owner" session)
     if [ "$holder" = "$2" ]; then
         echo "already held $1"
+        return 0
+    fi
+    # The commit lock is held for seconds; one older than 10 minutes was left
+    # by a crash, so take it over rather than block every later commit.
+    if [ "$1" = commit ] && [ -f "$d/owner" ] && [ -n "$(find "$d/owner" -mmin +10 2>/dev/null)" ]; then
+        cp "$d/owner" "$d/broken-from"
+        write_owner "$d" "$2" "$3" "$4"
+        echo "acquired $1 (took over a stale lock from ${holder:-unknown})"
         return 0
     fi
     return 4
