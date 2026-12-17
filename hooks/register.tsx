@@ -1,15 +1,18 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { PmBoard, PmRelease, PmTask, PmView } from '../types'
+import type { PmAction, PmBoard, PmFiles, PmTask, PmView } from '../types'
 import {
+  actionCommand,
+  buildBoard,
   byBacklogOrder,
+  describeLock,
   idNumber,
-  parseRelease,
-  parseTask,
   plural,
   proposedVersion,
+  releaseActions,
   splitFrontmatter,
+  taskActions,
   undefinedSections,
 } from './pm'
 
@@ -20,7 +23,7 @@ const BRANCH_RE = /^(task|hotfix)\/T-[0-9]{3,}-[a-z0-9-]+$/
 
 // Change a tag when that value's fields change: a reload then reads what the
 // earlier code stored as the initial value instead.
-const board = atom({ plugin: 'pm', key: 'board' } as const, null, { shape: 'board-1' })
+const board = atom({ plugin: 'pm', key: 'board' } as const, null, { shape: 'board-2' })
 const view = atom({ plugin: 'pm', key: 'view' } as const, { tab: 'board', selected: null }, {
   shape: 'view-1',
 })
@@ -60,13 +63,69 @@ async function listMd($: $, dir: string) {
   }
 }
 
-/** A cheap fingerprint of the files the board is built from. */
+/** A cheap fingerprint of the files the board is built from, locks and format included. */
 async function signature($: $, pm: string): Promise<string> {
   const dirs = [...FOLDERS.map(f => `${pm}/tasks/${f}`), `${pm}/releases`, `${pm}/workflows`]
   const parts = await Promise.all(
     dirs.map(async d => (await listMd($, d)).map(f => `${d}/${f.name}:${f.mtimeMs}:${f.size}`).join('|')),
   )
-  return parts.join('\n')
+  const locks = await Promise.all(
+    (await lockDirs($)).map(async d => {
+      try {
+        return (await $.fs.list(d)).map(e => `${d}/${e.name}:${e.mtimeMs}`).join('|')
+      } catch {
+        return ''
+      }
+    }),
+  )
+  let format = ''
+  try {
+    format = (await $.fs.list(pm)).filter(f => f.name === 'format').map(f => `${f.mtimeMs}:${f.size}`).join('')
+  } catch {}
+  return [...parts, ...locks, format].join('\n')
+}
+
+// Where pm-lock.sh keeps locks (conventions.md, Locks): task and commit locks in
+// the clone's shared git dir, this checkout's workbench in its own git dir.
+let gitDirs: { common: string; own: string } | null = null
+
+async function findGitDirs($: $): Promise<{ common: string; own: string } | null> {
+  if (gitDirs) return gitDirs
+  const out = await git($, ['rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir'], cwd)
+  const [common, own] = (out ?? '').split('\n').map(l => l.trim())
+  if (!common || !own) return null
+  gitDirs = { common, own }
+  return gitDirs
+}
+
+async function lockDirs($: $): Promise<string[]> {
+  const g = await findGitDirs($)
+  if (!g) return []
+  return g.common === g.own ? [`${g.common}/pm-locks`] : [`${g.common}/pm-locks`, `${g.own}/pm-locks`]
+}
+
+async function readLocks($: $): Promise<PmFiles['locks']> {
+  const g = await findGitDirs($)
+  if (!g) return []
+  const out: PmFiles['locks'] = []
+  const take = async (dir: string, keep: (name: string) => boolean) => {
+    let entries: { name: string; kind: string }[] = []
+    try {
+      entries = await $.fs.list(dir)
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      if (e.kind !== 'dir' || !keep(e.name)) continue
+      const owner = await readOrNull($, `${dir}/${e.name}/owner`)
+      if (owner === null) continue
+      const brokenFrom = await readOrNull($, `${dir}/${e.name}/broken-from`)
+      out.push(brokenFrom === null ? { name: e.name, owner } : { name: e.name, owner, brokenFrom })
+    }
+  }
+  await take(`${g.common}/pm-locks`, n => n === 'commit' || /^task-T-\d{3,}$/.test(n))
+  await take(`${g.own}/pm-locks`, n => n === 'workbench')
+  return out
 }
 
 async function readOrNull($: $, path: string): Promise<string | null> {
@@ -78,36 +137,28 @@ async function readOrNull($: $, path: string): Promise<string | null> {
 }
 
 async function build($: $): Promise<PmBoard> {
-  const empty: PmBoard = {
-    pm: null,
-    error: null,
-    sync: '',
-    currentVersion: null,
-    tasks: [],
-    releases: [],
-    looseEnds: [],
-    refreshedAt: Date.now(),
-  }
   const pm = await findPm($)
-  if (pm === null) return { ...empty, error: 'pm is not set up in this clone.' }
+  if (pm === null) {
+    return buildBoard({ format: null, tasks: [], releases: [], locks: [] }, { error: 'pm is not set up in this clone.' })
+  }
   const root = (await git($, ['rev-parse', '--show-toplevel'], cwd)) ?? cwd
 
-  const tasks: PmTask[] = []
+  // The raw files; pm.ts's buildBoard parses them the same way for any client.
+  const files: PmFiles = { format: await readOrNull($, `${pm}/format`), tasks: [], releases: [], locks: await readLocks($) }
   for (const folder of FOLDERS) {
     const dir = `${pm}/tasks/${folder}`
     for (const f of await listMd($, dir)) {
       if (!/^T-\d+/.test(f.name)) continue
       const text = await readOrNull($, `${dir}/${f.name}`)
-      const task = text === null ? null : parseTask(text, `${dir}/${f.name}`, folder)
-      if (task) tasks.push(task)
+      if (text !== null) files.tasks.push({ path: `${dir}/${f.name}`, text })
     }
   }
-
-  const releases: PmRelease[] = []
   for (const f of await listMd($, `${pm}/releases`)) {
     const text = await readOrNull($, `${pm}/releases/${f.name}`)
-    if (text !== null) releases.push(parseRelease(text, `${pm}/releases/${f.name}`, f.name.replace(/\.md$/, '')))
+    if (text !== null) files.releases.push({ path: `${pm}/releases/${f.name}`, name: f.name.replace(/\.md$/, ''), text })
   }
+  const parsed = buildBoard(files, {})
+  const { tasks, releases } = parsed
 
   // .pm/ against origin/pm, as of the last fetch (this pane never fetches).
   let sync = 'no upstream, so nothing is pulled or pushed.'
@@ -183,7 +234,8 @@ async function build($: $): Promise<PmBoard> {
     if (r.version && !/^\d+\.\d+\.\d+$/.test(r.version)) looseEnds.push(`version: in releases/${r.name}.md isn't a valid version.`)
   }
 
-  return { pm, error: null, sync, currentVersion, tasks, releases, looseEnds, refreshedAt: Date.now() }
+  // Git-derived loose ends first, then buildBoard's (format, stalled tasks).
+  return { ...parsed, pm, sync, currentVersion, looseEnds: [...looseEnds, ...parsed.looseEnds], refreshedAt: Date.now() }
 }
 
 async function refresh($: $, force: boolean): Promise<void> {
@@ -222,35 +274,13 @@ function openRelease(b: PmBoard) {
   return b.releases.find(r => r.name === 'next' && r.status === 'open') ?? null
 }
 
-/** The actions a task's status allows, each a pm command to put in the prompt. */
-function taskActions(t: PmTask): { key: string; hotkey: string; label: string; command: string; primary?: boolean }[] {
-  const id = t.id
-  switch (t.status) {
-    case 'proposal':
-      return [
-        { key: 'harden', hotkey: 'h', label: 'Harden', command: `/pm:task-harden ${id}`, primary: true },
-        { key: 'harden-defer', hotkey: 'd', label: 'Harden, Claude decides', command: `/pm:task-harden ${id} --defer-decisions` },
-        { key: 'implement', hotkey: 'i', label: 'Implement', command: `/pm:task-implement ${id}` },
-      ]
-    case 'ready':
-      return [
-        { key: 'implement', hotkey: 'i', label: 'Implement', command: `/pm:task-implement ${id}`, primary: true },
-        { key: 'harden', hotkey: 'h', label: 'Harden', command: `/pm:task-harden ${id}` },
-      ]
-    case 'in-progress':
-    case 'blocked':
-      return [{ key: 'implement', hotkey: 'i', label: 'Resume build', command: `/pm:task-implement ${id}`, primary: true }]
-    case 'built':
-      return [{ key: 'close', hotkey: 'c', label: 'Accept & close', command: `/pm:task-close ${id}`, primary: true }]
-    default:
-      return []
-  }
-}
+const HOTKEY: Record<string, string> = { harden: 'h', 'harden-defer': 'd', implement: 'i', close: 'c', revise: 'v' }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
     lastSig = ''
+    gitDirs = null
     await $.command.register({
       name: 'pm-board',
       description: 'Open the pm board: tasks, releases and loose ends from .pm/',
@@ -285,6 +315,18 @@ export const register: Register = on => {
     const isFocused = e.props.isFocused
     const setView = (patch: Partial<PmView>) => update($, view, old => ({ ...old, ...patch }))
     const fill = (text: string) => fillPrompt($, text, isFocused)
+    // An action from pm.ts: an unavailable one stays visible, dimmed, and says why when pressed.
+    const actionButton = (a: PmAction, key: string, hotkey?: string) => (
+      <Button
+        key={key}
+        hotkey={hotkey}
+        variant={a.primary && !a.unavailable ? 'primary' : undefined}
+        dimColor={a.unavailable !== null}
+        onPress={() => (a.unavailable ? $.ui.toast(a.unavailable) : fill(actionCommand(a)))}
+      >
+        {a.label}
+      </Button>
+    )
 
     if (b === null) return <Text dimColor>Reading .pm/…</Text>
 
@@ -360,15 +402,13 @@ export const register: Register = on => {
           </Text>
           {t.branch && <Text dimColor>branch {t.branch}</Text>}
           {t.next && <Text>Next: {t.next}</Text>}
+          {t.lock && <Text color="warning">Held: {describeLock(t.lock)}</Text>}
+          {t.stalled && <Text color="warning">Stalled: no session is building it. Resume build to pick it up.</Text>}
           {t.steps.length > 0 && <Text dimColor>Build order: {stepsDone}/{t.steps.length} steps done</Text>}
           {flags.length > 0 && <Text color="warning">{flags.join(' · ')}</Text>}
           {t.closed && <Text dimColor>Closed {t.closed}{t.release ? `, shipped in ${t.release}` : ''}</Text>}
           <Box flexDirection="row" flexWrap="wrap" columnGap={1} marginTop={1}>
-            {taskActions(t).map(a => (
-              <Button key={a.key} hotkey={a.hotkey} variant={a.primary ? 'primary' : undefined} onPress={() => fill(a.command)}>
-                {a.label}
-              </Button>
-            ))}
+            {taskActions(t, b).map(a => actionButton(a, a.id, HOTKEY[a.id]))}
           </Box>
           <Box overflowY="scroll" flexDirection="column" marginTop={1}>
             <Markdown text={`[${t.path.split('/').pop()}](file://${encodeURI(t.path)})\n\n${body}`} />
@@ -399,6 +439,11 @@ export const register: Register = on => {
             Refresh
           </Button>
         </Box>
+        {b.readOnly && (
+          <Text color="error">
+            .pm/ uses format {b.format}, newer than this pm plugin understands: update the pm plugin. Showing it read-only.
+          </Text>
+        )}
         <Text dimColor wrap="truncate-end">
           .pm/ {b.sync}
           {b.currentVersion ? ` Current ${b.currentVersion}.` : ''}
@@ -420,14 +465,7 @@ export const register: Register = on => {
           {shown.length === 0 && <Text dimColor>No release docs.</Text>}
           {shown.map(r => {
             const title = r.name === 'next' ? 'next' : r.kind === 'hotfix' ? r.name : r.version ?? r.name
-            const action =
-              r.status === 'open' && r.kind === 'hotfix'
-                ? { label: 'Ship hotfix', command: `/pm:release-ship ${r.name}` }
-                : r.status === 'open' && r.tasks.length > 0
-                  ? { label: 'Ship release', command: '/pm:release-ship' }
-                  : r.status === 'shipping'
-                    ? { label: 'Mark deployed', command: `/pm:release-deployed ${r.version ?? ''}` }
-                    : null
+            const action = releaseActions(r, b)[0]
             return (
               <Box key={`rel:${r.name}`} flexDirection="column">
                 <Box flexDirection="row" justifyContent="space-between">
@@ -438,11 +476,7 @@ export const register: Register = on => {
                       {r.status}
                     </Text>
                   </Text>
-                  {action && (
-                    <Button key={`relact:${r.name}`} variant="primary" onPress={() => fill(action.command)}>
-                      {action.label}
-                    </Button>
-                  )}
+                  {action && actionButton(action, `relact:${r.name}`)}
                 </Box>
                 <Text dimColor wrap="truncate-end">
                   {r.tasks.length ? r.tasks.map(id => `${id} ${b.tasks.find(t => t.id === id)?.title ?? ''}`.trim()).join(', ') : 'no tasks'}
@@ -466,13 +500,31 @@ export const register: Register = on => {
           <Box flexDirection="column">
             <Text bold>Active</Text>
             {active.length === 0 && <Text dimColor>None.</Text>}
-            {active.map(t => taskRow(t, t.next || t.owner))}
+            {active.map(t =>
+              taskRow(
+                t,
+                [t.next || t.owner, t.lock ? [t.lock.phase, t.lock.detail].filter(Boolean).join(' ') || 'held' : t.stalled ? 'stalled' : '']
+                  .filter(Boolean)
+                  .join(' · '),
+              ),
+            )}
           </Box>
           <Box flexDirection="column">
             <Text bold>Backlog{backlog.length ? ` (${backlog.length})` : ''}</Text>
             {backlog.length === 0 && <Text dimColor>Empty.</Text>}
             {backlog.map(t => taskRow(t, `${t.priority} · ${t.type}${t.unconfirmed ? ` · ${t.unconfirmed} unconfirmed` : ''}`))}
           </Box>
+          {b.locks.length > 0 && (
+            <Box flexDirection="column">
+              <Text bold>Held locks</Text>
+              {b.locks.map(l => (
+                <Text key={`lock:${l.name}`} dimColor wrap="truncate-end">
+                  - {l.name}: {describeLock(l)}
+                  {l.brokenFrom ? ` (taken over from session ${l.brokenFrom})` : ''}
+                </Text>
+              ))}
+            </Box>
+          )}
           {b.looseEnds.length > 0 && (
             <Box flexDirection="column">
               <Text bold color="warning">Loose ends</Text>

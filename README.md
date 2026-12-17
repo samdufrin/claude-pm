@@ -48,11 +48,15 @@ A marketplace source takes `ref` but not `sha`, so to pin an exact commit, pin a
 
 A task goes create → harden → implement → close, each in its own session. The task file is the only thing passed between them. `<id>` is `T-042`, or just `42`.
 
+## Several sessions in one project
+
+You can run several Claude sessions in one clone, say one hardening a task while another builds. Locks keep them apart: only one session at a time works on a task, and only one at a time switches branches and runs checks in a checkout (implement, close, ship, deployed and docs-init). A skill that finds a lock taken stops before changing anything and names the session holding it; if that session is gone (a crash), it asks whether to take over. Locks live in the git dir, never in a commit, and are freed when a skill ends or its session exits. Skills record their phase in them ("build 3/7 API routes"), which `/pm:status` and the board show. Commits in `.pm/` name their files, so one session never commits another's half-written task. `.pm/format` records the format version; an older plugin refuses to write a newer one.
+
 ## The board
 
 A pane beside the chat shows what `/pm:status` would: the open release and the version it would ship as, active tasks and their next step, the backlog in priority order, releases, done tasks and loose ends. Click a task to see its file, its build progress and what's still unconfirmed. It opens on its own in a project with `.pm/`, and `/pm-board` opens it anywhere.
 
-Its buttons put the matching command in the prompt (Harden, Implement, Accept & close, Ship release, New task and so on), and you press Enter to run it. The pane itself only reads: it never writes, commits, pushes or fetches, so the skills stay the only writers. It rereads `.pm/` within a few seconds of a change, and git state every minute and after each turn; its ahead/behind count is as of your last fetch.
+It also lists held locks with their phase and age, and flags in-progress tasks no session is building as stalled. Its buttons put the matching command in the prompt (Harden, Implement, Accept & close, Ship release, New task and so on), and you press Enter to run it. The pane itself only reads: it never writes, commits, pushes or fetches, so the skills stay the only writers. It rereads `.pm/` within a few seconds of a change, and git state every minute and after each turn; its ahead/behind count is as of your last fetch.
 
 The pane needs a Claude Code recent enough to load a plugin's hooks module (it was built on 2.1.349). On an older one the skills work as before.
 
@@ -115,9 +119,10 @@ Run `/reload-plugins` in that session after editing a skill. Before pushing, che
 ```sh
 claude plugin validate .
 claude plugin test .
+sh tests/pm-lock.test.sh
 ```
 
-The board is `hooks/register.tsx` (drawing and git), `hooks/pm.ts` (parsing `.pm/` files, kept free of side effects so it's testable) and `types/index.d.ts` (the state it keeps).
+The board is `hooks/register.tsx` (drawing and git), `hooks/pm.ts` (parsing `.pm/` files, kept free of side effects so it's testable) and `types/index.d.ts` (the state it keeps). `pm.ts` imports only types, so other tools can load it to read `.pm/` as the skills do: `buildBoard` assembles a board from the raw files and lock `owner` files, `taskActions` and `releaseActions` say which commands a task or release allows and why not, and `taskSections` splits a task for a detail view. `tests/pm-lock.test.sh` covers the lock, commit, sync and format scripts. `hooks/hooks.json` also declares a `SessionEnd` command hook that frees the ending session's locks.
 
 The eval suite in `evals/` runs the skills against scripted repos and grades the results:
 
