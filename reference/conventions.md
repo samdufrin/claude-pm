@@ -241,7 +241,7 @@ Each skill **acquires** its locks first: right after syncing, checking the forma
 
 When `acquire` exits 4, **stop before changing anything** (release any lock this run already took), naming the holder from the printed `owner` file: "The workbench is taken: `/pm:task-implement T-041` by session `<id>` (`<user>`), since 14:02, now at `<phase>` `<detail>`. Wait for it to finish. If no session is still running it, rerun and choose to take it over." For a task lock say "T-042 is being worked on: …".
 
-Nothing breaks a task or workbench lock on its own, since pm can't tell whether the other session is still alive. The one exception is the `commit` lock, which is only ever held for seconds: `acquire` treats one older than 10 minutes as left by a crash and takes it over (keeping `broken-from`), so a crashed commit can't block every later one. Before stopping, when `AskUserQuestion` is available, ask once with two options: **Wait** (Recommended: the other session may still be running) and **Take over** (only if session `<id>` is no longer running). On **Wait**, stop as above. On **Take over**, run `pm-lock.sh "<root>" break <lock> "<session>" <skill> <subject>` and carry on with the run from where it acquires its locks. In a headless run (no `AskUserQuestion`), or in a mode that doesn't ask (`/pm:task-harden --defer-decisions`), don't ask: stop. The one exception, in any mode: if the user already said in this conversation to take over that very session's lock (naming its id), that is the answer: `break` it without asking and carry on.
+Nothing breaks a task or workbench lock on its own, since pm can't tell whether the other session is still alive. The one exception is the `commit` lock, which is only ever held for seconds: `acquire` treats one older than 10 minutes as left by a crash and takes it over (keeping `broken-from`), so a crashed commit can't block every later one. Before stopping, when the session can ask (an office session, or `AskUserQuestion`; see Asking), ask once with two options: **Wait** (Recommended: the other session may still be running) and **Take over** (only if session `<id>` is no longer running). On **Wait**, stop as above. On **Take over**, run `pm-lock.sh "<root>" break <lock> "<session>" <skill> <subject>` and carry on with the run from where it acquires its locks. In an office session this is one visit with one `choice` item and `allowOther: false`, and "Your call" means **Wait**. In a headless run (no `AskUserQuestion` and no office tool), or in a mode that doesn't ask (`/pm:task-harden --defer-decisions`), don't ask: stop. The one exception, in any mode: if the user already said in this conversation to take over that very session's lock (naming its id), that is the answer: `break` it without asking and carry on.
 
 ### Taken over
 
@@ -440,12 +440,69 @@ A changed file (`git diff --name-only <base>...HEAD`) matches if its path starts
 
 `/pm:docs-init` inserts `templates/claude-md-block.md` into the project's `CLAUDE.md`, markers included, after the file's first paragraph: the first block of text lines that aren't headings, ending at the next blank line (so a block goes below a title and its opening sentence, never between them). If the file has no such paragraph, append the block at the end; if there's no `CLAUDE.md`, the block is the whole new file. Between `<!-- pm:start -->` and `<!-- pm:end -->` it belongs to pm: if the markers are already there, replace what's between them instead of inserting a second block. Leave everything else in `CLAUDE.md` alone.
 
-## Asking the user
+## Asking
 
-- Every question uses `AskUserQuestion`, with at most 4 questions per call, the recommended option first marked "(Recommended)" with a one-line reason. The exception is an acceptance question, where the answer is the user's own verdict (`/pm:task-close`'s manual acceptance question): its options carry no recommendation.
-- When `AskUserQuestion` isn't available (a headless `claude -p` run), ask the same question, with the same options numbered and the recommendation marked, in plain text as the last thing in your message, and end your turn. Carry on from that point when the answer arrives.
+Every skill's asking rule points here. How a skill asks depends on one thing: whether the session has the tool `mcp__office__ask_user`. A session that has it is an **office session** (one started by the Office Master app, whose MCP server is named `office`). pm never depends on the app: without the tool, skills ask exactly as **Without the office tool** says.
+
+In both cases:
 - Never ask what the task file, the `.pm/` docs or the code already answer.
-- The one question a headless run never asks is whether to take over a lock (Locks, Refused): it stops instead.
+- Recommend one option for each question, except where the answer is the user's own verdict: `/pm:task-close`'s manual acceptance and `/pm:docs-init`'s allowlist carry no recommendation.
+- The one question a headless run never asks is whether to take over a lock (Locks, Refused): it stops instead. An office session isn't headless: it asks.
+
+### Without the office tool
+
+- Every question uses `AskUserQuestion`, with at most 4 questions per call, the recommended option first marked "(Recommended)" with a one-line reason.
+- When `AskUserQuestion` isn't available (a headless `claude -p` run), ask the same question, with the same options numbered and the recommendation marked, in plain text as the last thing in your message, and end your turn. Carry on from that point when the answer arrives.
+
+### In an office session
+
+- **One visit.** When a skill needs the user, it gathers everything it needs at that point and asks it in **one** `mcp__office__ask_user` call: a **visit**. Wherever a skill says to ask with `AskUserQuestion` (or in plain text), it asks through this call instead, with the same questions and options. There's no cap on the number of items (the 4-question cap belongs to `AskUserQuestion`), so never split a visit into several calls. The call can wait a long time, until the user answers at their desk.
+- **At most one follow-up visit per run.** When the answers open new questions, a skill may make one more visit for them. Anything still open after that is written down, never asked again: `/pm:task-create` and `/pm:task-harden` record it as an Open question or a `**Default, not confirmed:**` decision; every other skill takes its recommended option and lists it in the report. The lock takeover question (Locks, Refused) comes before the run does anything and doesn't count. A longer conversation is still possible through **Let's talk** (below).
+- **Never in plain text.** Never ask a question in plain text and end the turn: in an office session a finished turn always means a report, a stop or a Let's talk conversation. A question a skill would have asked in plain text (an open question such as "What problem does this solve?") is a `text` item.
+- **Waiting for background work.** Before ending a turn to wait for background agents (not for the user), note the phase `waiting` (Phases), so the app doesn't take the pause for a report. A skill without a lock has nothing to note.
+
+**The call.** The input is exactly this shape:
+
+```json
+{
+  "title": "T-042 Shopping list: 3 decisions",
+  "intro": "One or two lines: what this visit is for and what happens after it.",
+  "items": [
+    { "id": "d2", "kind": "choice", "question": "Where are lists stored?",
+      "context": "Two or three sentences: what the task says, why it matters, what goes wrong if guessed.",
+      "options": [ { "label": "Per user", "detail": "One-line reason or trade-off.", "recommended": true },
+                   { "label": "Per household", "detail": "..." } ],
+      "multi": false, "allowOther": true },
+    { "id": "goal", "kind": "text", "question": "What problem does this solve? Who uses it?" },
+    { "id": "summary", "kind": "confirm", "question": "Is this summary right?", "context": "The summary..." },
+    { "id": "acceptance", "kind": "checklist", "question": "Which manual acceptance checks passed?",
+      "checks": [ "The list shows on the home page.", "..." ] }
+  ]
+}
+```
+
+- `title` names the subject ("T-042 Shopping list", "Release 1.1.0", "pm setup"); `intro` is optional. Each item has a short unique `id`, a `kind` and a `question`, plus:
+  - `choice`: `options`, each a `label` and an optional one-line `detail`. Mark the recommended option with `"recommended": true` (not "(Recommended)" in the label) and put it first. `multi: true` lets the user pick several (`AskUserQuestion`'s `multiSelect`). `allowOther` defaults to `true` (the user may type their own answer); set it to `false` only where an answer outside the options can't be acted on (Wait or Take over).
+  - `text`: a free-text answer.
+  - `confirm`: yes or no; say in `context` which answer you recommend.
+  - `checklist`: `checks`, a list of strings; the user marks each passed or failed, with a note.
+  - `context`, optional on every item: what the user needs to answer without opening the files.
+
+The result is exactly this shape:
+
+```json
+{ "answers": { "<id>": { "chosen": ["<label>"], "other": "...", "text": "...", "yes": true,
+                         "checks": [ { "check": "...", "passed": false, "note": "..." } ],
+                         "deferred": true } },
+  "discuss": "the user's note",
+  "cancelled": true }
+```
+
+Handle it this way:
+- **An answer:** `chosen` (the labels picked), `other` (the user's own answer to a choice, taken like a free-text answer), `text`, `yes` or `checks`, by the item's kind. Use it as the skill would use the `AskUserQuestion` answer.
+- **"Your call"** (`deferred: true`): the user left the item to Claude. Take the option you recommended (for a `text` item, your best answer from the code and docs; for a `confirm`, the answer you recommended) and record it as a decision the user hasn't confirmed, the way `/pm:task-harden --defer-decisions` does: a Decision cell starting `**Confirmed:**` with the choice and the main alternative it beat, ending `Claude's call (deferred).` List every such item in the report under **Your call**, with what you chose, so the user can review them in one place. If the item is one Claude shouldn't settle (it depends on facts only the user has, touches a non-negotiable in the project's `CLAUDE.md`, or no option is clearly better), record it as an Open question with your recommendation instead. A skill that writes no task decisions (`/pm:release-ship`, `/pm:release-deployed`, `/pm:docs-init`, a lock takeover) takes the recommended option and names it in the report. An item with no recommendation takes the answer that changes nothing: a deferred acceptance check counts as not passed, and a deferred allowlist entry isn't added.
+- **Let's talk** (`discuss` is set): the user wants to talk it through, and the app switches to this session's terminal. Use any answers that came with it, reply to the note in plain conversation, and settle the rest there, in plain text as the user's replies come in (the one case where an office session asks in plain text). Then carry on with the run from where it asked. The locks stay held: it isn't a stop.
+- **Cancelled** (`cancelled: true`): the user sent this session home. **Stop** as if the user had refused: change nothing more, release every lock this run holds (Locks), and end with a short report of what the run had already done (anything already committed stays). Don't ask again.
 
 ## Reports
 
