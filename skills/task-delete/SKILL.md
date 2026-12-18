@@ -67,9 +67,8 @@ Then note the phase: `pm-lock.sh "<root>" note "<session>" kickoff`.
 
 ## 5. Delete and commit
 
-Note the phase: `pm-lock.sh "<root>" note "<session>" report`.
-
 1. **Take the lock again and sync again.** The session may have ended while waiting for the answer (a headless run resumed with `--continue`), and its `SessionEnd` hook then released the lock. So run step 3's `acquire` again (it prints "already held" if this session still holds it; exit 4 is handled as step 3 says). Then sync as in step 2.2 (the confirmation may have taken a while), and check that `<pm>/tasks/backlog/<file>` still exists with `status: proposal` or `ready`. If it was moved, renamed, deleted or started meanwhile, **stop** and say what changed.
+   Then note the phase: `pm-lock.sh "<root>" note "<session>" report`.
 2. `git -C "<pm>" rm -q -- 'tasks/backlog/<file>'`.
 3. If `<pm>/tasks/backlog/` now holds no file at all (no task and no `.gitkeep`), create an empty `<pm>/tasks/backlog/.gitkeep`, so the folder stays (conventions.md, The `.pm/` layout).
 4. Commit and push: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/pm-commit.sh" "<pm>" "<session>" 'Delete <id> <title>' 'tasks/backlog/<file>'`, adding `'tasks/backlog/.gitkeep'` if item 3 created it. The message is quoted as conventions.md's Commit messages says (e.g. `'Delete T-042 Shopping list'`, or `'Delete T-042 Don'\''t lose drafts'` for a title with an apostrophe). Then follow its exit code:
