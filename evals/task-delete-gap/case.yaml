@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: task-delete-gap
+description: "task-delete --yes on T-001 while T-002 exists deletes it, leaves T-003 as the next ID, and names T-002 as a task that still mentions T-001 without editing it."
+context:
+  scaffold_script: scaffold.sh

@@ -380,7 +380,7 @@ function openNext(board: PmBoard): PmRelease | null {
  * preconditions from the files alone: the skill still checks git state and
  * is the authority. The primary action is the one to assign: proposal →
  * harden, ready → implement, in-progress/blocked → implement (resume),
- * built → close.
+ * built → close. A backlog task can also be deleted (task-delete).
  */
 export function taskActions(task: PmTask, board: PmBoard): PmAction[] {
   const id = task.id
@@ -403,12 +403,14 @@ export function taskActions(task: PmTask, board: PmBoard): PmAction[] {
     action('harden-defer', 'task-harden', `${id} --defer-decisions`, 'Harden, Claude decides', {
       unavailable: blocker(board, false, lock),
     })
+  // task-delete removes only an unstarted task; it asks before deleting.
+  const del = () => action('delete', 'task-delete', id, 'Delete', { unavailable: blocker(board, false, lock) })
 
   switch (task.status) {
     case 'proposal':
-      return [harden(true), hardenDefer(), implement('Implement', false)]
+      return [harden(true), hardenDefer(), implement('Implement', false), del()]
     case 'ready':
-      return [implement('Implement', true), harden(false)]
+      return [implement('Implement', true), harden(false), del()]
     case 'in-progress':
     case 'blocked': {
       const acts = [implement('Resume build', true)]

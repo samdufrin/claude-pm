@@ -288,7 +288,10 @@ test('taskActions mirror the skills: primary per status, locks and the open rele
   expect(taskActions(task(b, 'T-001'), b)).toEqual([])
   const proposal = buildBoard(files({ tasks: [{ path: `${PM}/tasks/backlog/T-005-p.md`, text: READY.replace('id: T-003', 'id: T-005').replace('status: ready', 'status: proposal') }] }), {})
   expect(taskActions(task(proposal, 'T-005'), proposal).find(a => a.primary)).toMatchObject({ skill: 'task-harden', exclusive: false })
-  expect(taskActions(task(proposal, 'T-005'), proposal).map(a => a.id)).toEqual(['harden', 'harden-defer', 'implement'])
+  expect(taskActions(task(proposal, 'T-005'), proposal).map(a => a.id)).toEqual(['harden', 'harden-defer', 'implement', 'delete'])
+  expect(act(b, 'T-003', 'delete')).toMatchObject({ skill: 'task-delete', args: 'T-003', exclusive: false, primary: false, unavailable: null })
+  expect(taskActions(task(b, 'T-002'), b).some(a => a.id === 'delete')).toBe(false)
+  expect(taskActions(task(b, 'T-004'), b).some(a => a.id === 'delete')).toBe(false)
   const blocked = buildBoard(files({ tasks: [{ path: `${PM}/tasks/active/T-006-b.md`, text: ACTIVE.replace('id: T-002', 'id: T-006').replace('status: in-progress', 'status: blocked') }] }), {})
   expect(taskActions(task(blocked, 'T-006'), blocked)[0]).toMatchObject({ skill: 'task-implement', primary: true })
 
@@ -296,6 +299,7 @@ test('taskActions mirror the skills: primary per status, locks and the open rele
   const taskHeld = board({ locks: [{ name: 'task-T-003', owner: OWNER('s9', 'task-harden', 'T-003', 'review') }] })
   expect(act(taskHeld, 'T-003', 'harden').unavailable).toMatch(/T-003 is being worked on: \/pm:task-harden T-003 by Jane Doe \(session s9\), review/)
   expect(act(taskHeld, 'T-003', 'implement').unavailable).not.toBe(null)
+  expect(act(taskHeld, 'T-003', 'delete').unavailable).toMatch(/T-003 is being worked on/)
 
   // The workbench is taken: exclusive actions wait, harden doesn't.
   const bench = board({ locks: [{ name: 'workbench', owner: OWNER('s7', 'task-implement', 'T-002', 'build', '1/3 Schema') }] })

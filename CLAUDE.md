@@ -6,7 +6,7 @@ The `pm` Claude Code plugin (marketplace `samduf`, installed as `pm@samduf`). It
 
 ## Layout
 
-- `skills/<name>/SKILL.md`: the eight skills (`docs-init`, `status`, `task-create`, `task-harden`, `task-implement`, `task-close`, `release-ship`, `release-deployed`). They hold the process.
+- `skills/<name>/SKILL.md`: the nine skills (`docs-init`, `status`, `task-create`, `task-harden`, `task-implement`, `task-close`, `task-delete`, `release-ship`, `release-deployed`). They hold the process.
 - `reference/conventions.md` (operating rules: layout, sync, locks, phases, git flow, asking, commit messages) and `reference/task-format.md` (task body). Skills tell Claude to read these first, so rules shared by several skills live here, not copied into each skill.
 - `templates/`: files the skills fill in (`{{placeholders}}`, listed in conventions.md). `claude-md-block.md` is what docs-init inserts into a *target* project's CLAUDE.md, not this one.
 - `scripts/*.sh`: plain POSIX `sh`, every path passed as an argument. `pm-lock.sh` (task/workbench/commit locks, phases), `pm-commit.sh` (scoped commits, rebase, push with retries), `pm-sync.sh`, `pm-format.sh`, `pm-dir.sh`, `next-task-id.sh`, `session-end.sh` (run by the `SessionEnd` hook).

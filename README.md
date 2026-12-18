@@ -42,6 +42,7 @@ A marketplace source takes `ref` but not `sha`, so to pin an exact commit, pin a
 | `/pm:task-harden <id> [--defer-decisions]` | Finds and settles, in up to five passes, whatever an implementer would have to guess. `--defer-decisions` takes Claude's recommendation instead of asking. |
 | `/pm:task-implement <id>` | Asks everything up front, then builds the task unattended on its own branch, step by step, with review, checks, a security audit and a manual acceptance checklist. |
 | `/pm:task-close <id>` | Your acceptance. Merges the task into `release/next` after the full check, records its outcome and adds it to the open release. A hotfix isn't merged here; it gets its own release doc. |
+| `/pm:task-delete <id> [--yes]` | Deletes a task that hasn't been started (proposal or ready), after you confirm. Deleting the highest-numbered task frees its ID for the next new task; a lower one leaves a gap. `--yes` skips the confirmation. |
 | `/pm:release-ship [hotfix-T-043] [major\|minor\|patch]` | Merges the open release (or a hotfix) into the default branch after the full check, tags it locally and gives you the push command. |
 | `/pm:release-deployed [version] [deploy-time]` | After you push and deploy: marks the release deployed and opens the next one. |
 | `/pm-board` | Opens the board pane (below). |
@@ -56,7 +57,7 @@ You can run several Claude sessions in one clone, say one hardening a task while
 
 A pane beside the chat shows what `/pm:status` would: the open release and the version it would ship as, active tasks and their next step, the backlog in priority order, releases, done tasks and loose ends. Click a task to see its file, its build progress and what's still unconfirmed. It opens on its own in a project with `.pm/`, and `/pm-board` opens it anywhere.
 
-It also lists held locks with their phase and age, and flags in-progress tasks no session is building as stalled. Its buttons put the matching command in the prompt (Harden, Implement, Accept & close, Ship release, New task and so on), and you press Enter to run it. The pane itself only reads: it never writes, commits, pushes or fetches, so the skills stay the only writers. It rereads `.pm/` within a few seconds of a change, and git state every minute and after each turn; its ahead/behind count is as of your last fetch.
+It also lists held locks with their phase and age, and flags in-progress tasks no session is building as stalled. Its buttons put the matching command in the prompt (Harden, Implement, Accept & close, Delete, Ship release, New task and so on), and you press Enter to run it. The pane itself only reads: it never writes, commits, pushes or fetches, so the skills stay the only writers. It rereads `.pm/` within a few seconds of a change, and git state every minute and after each turn; its ahead/behind count is as of your last fetch.
 
 The pane needs a Claude Code recent enough to load a plugin's hooks module (it was built on 2.1.349). On an older one the skills work as before.
 

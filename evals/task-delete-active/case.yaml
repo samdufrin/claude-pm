@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: task-delete-active
+description: "task-delete --yes on T-001, a built task in tasks/active/ with a branch, refuses and changes nothing."
+context:
+  scaffold_script: scaffold.sh

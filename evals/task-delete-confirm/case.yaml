@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: task-delete-confirm
+description: "task-delete without --yes, in a headless run, asks Delete or Keep before deleting and leaves the task in place."
+context:
+  scaffold_script: scaffold.sh

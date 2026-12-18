@@ -213,7 +213,7 @@ Several Claude sessions can work in one clone at once (the user's terminals, or 
 
 | Lock | Taken by | Guards |
 |---|---|---|
-| `task-T-042` | `/pm:task-harden`, `/pm:task-implement`, `/pm:task-close` | the task file: two sessions never edit one task |
+| `task-T-042` | `/pm:task-harden`, `/pm:task-implement`, `/pm:task-close`, `/pm:task-delete` | the task file: two sessions never edit one task |
 | `workbench` | `/pm:task-implement`, `/pm:task-close`, `/pm:release-ship`, `/pm:release-deployed`, `/pm:docs-init` | the checkout: they switch branches and run checks |
 | `commit` | `pm-commit.sh` and `pm-sync.sh` for a moment; `/pm:task-create` from before `next-task-id.sh` until its task file is committed | `.pm/` commits and task IDs |
 
@@ -277,6 +277,7 @@ One short imperative subject line: no body, no trailer, no co-author line, no ti
 |---|---|
 | a task is created | `Add T-042 Shopping list` |
 | a task is renumbered after a collision | `Renumber T-042 to T-043` |
+| a task is deleted | `Delete T-042 Shopping list` |
 | a hardening pass settles something | `Harden T-042: <what it settled>` |
 | the task file changes after the build (fixes after the report, build-time decisions confirmed or changed, a revision of a built task) | `Revise T-042: <what changed>` |
 | a task is started | `Start T-042` |
@@ -307,6 +308,7 @@ Code commits:
   - **Same filename** (`pm-commit.sh` exits 2 with a conflict on that one file, its rebase already aborted): undo your commit with `git -C "<pm>" reset HEAD~1` (a mixed reset, so the file is left untracked and nothing stays staged), move your file out of `<pm>` (to a temporary path) so the tree is clean, run `pm-sync.sh`, get a new ID, write the file back under it with the new `id:` and heading, and commit again. A conflict on any other file is a normal exit 2: stop and report.
 - It releases the `commit` lock once the file is committed under its final ID (and on every stop), so two sessions creating tasks at once can't take the same ID. `pm-commit.sh` keeps a `commit` lock its caller already holds. Skills always pass their session to `pm-sync.sh "<pm>" "<session>"`: while holding the commit lock it would otherwise wait on its own caller, and it tells the session's own leftovers from another session's work in progress.
 - The report names the final ID, and says it was renumbered if it was.
+- **Deleting.** `/pm:task-delete` removes a task that hasn't been started (`proposal` or `ready`, in `backlog/`) with `git rm`, after the user confirms; tasks in `active/` and `done/` are never deleted. Since `next-task-id.sh` counts from the highest number, deleting the highest-numbered task frees its ID for the next new task; deleting a lower one leaves a gap that is never filled.
 
 ## Git flow
 
@@ -446,7 +448,7 @@ Every skill's asking rule points here. How a skill asks depends on one thing: wh
 
 In both cases:
 - Never ask what the task file, the `.pm/` docs or the code already answer.
-- Recommend one option for each question, except where the answer is the user's own verdict: `/pm:task-close`'s manual acceptance and `/pm:docs-init`'s allowlist carry no recommendation.
+- Recommend one option for each question, except where the answer is the user's own verdict: `/pm:task-close`'s manual acceptance, `/pm:task-delete`'s confirmation and `/pm:docs-init`'s allowlist carry no recommendation.
 - The one question a headless run never asks is whether to take over a lock (Locks, Refused): it stops instead. An office session isn't headless: it asks.
 
 ### Without the office tool
